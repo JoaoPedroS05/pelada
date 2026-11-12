@@ -71,7 +71,11 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     res.json({ token: criaToken(u.id, secret, undefined, now()), user: pub(u) });
   }));
 
-  app.get('/me', auth, wrap((req, res) => res.json(pub(db.prepare('SELECT * FROM users WHERE id=?').get(req.userId)))));
+  app.get('/me', auth, wrap((req, res) => {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
+    exige(u, 'Não autenticado', 401);
+    res.json(pub(u));
+  }));
 
   app.patch('/me', auth, wrap((req, res) => {
     const atual = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
