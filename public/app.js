@@ -1,4 +1,6 @@
 // Frontend da Fase 1 — JS puro, sem build. Todo texto entra via textContent (sem innerHTML).
+import { quandoBR, horaBR, dataBR, mascaraData, mascaraHora, paraISO } from './datas.js';
+
 const app = document.getElementById('app');
 const state = { me: null, dev: false, timer: null };
 
@@ -14,8 +16,8 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 const dinheiro = (c) => (c === 0 ? 'Grátis' : `R$ ${(c / 100).toFixed(2).replace('.', ',')}`);
-const quando = (ms) => new Date(ms).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-const hora = (ms) => new Date(ms).toLocaleTimeString('pt-BR', { timeStyle: 'short' });
+const quando = quandoBR;
+const hora = horaBR;
 
 async function api(method, path, body) {
   const r = await fetch(path, {
@@ -26,7 +28,7 @@ async function api(method, path, body) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401 && token()) sair();
-    throw new Error(j.erro || 'Algo deu errado. Tente novamente.');
+    throw Object.assign(new Error(j.erro || 'Algo deu errado. Tente novamente.'), { status: r.status, dados: j });
   }
   return j;
 }
@@ -43,8 +45,8 @@ function mostra(titulo, ...conteudo) {
   const topo = h('div', { class: 'topo' }, h('div', { class: 'topo-in' },
     h('a', { class: 'marca', href: '#/peladas' }, 'Pelada'),
     state.me && h('nav', { class: 'menu', 'aria-label': 'Principal' },
-      link('#/peladas', 'Peladas'), link('#/nova', 'Nova pelada'),
-      h('button', { type: 'button', onclick: sair }, `Sair (${state.me.apelido})`))));
+      link('#/peladas', 'Peladas'), link('#/nova', 'Nova pelada'), link('#/perfil', 'Meu perfil'),
+      h('button', { type: 'button', onclick: sair }, 'Sair'))));
   const main = h('main', { tabindex: '-1' }, h('h1', {}, titulo), ...conteudo);
   app.replaceChildren(topo, main);
   main.focus({ preventScroll: true });
@@ -61,7 +63,7 @@ function formulario(campos, rotuloBotao, enviar) {
     novalidate: false,
     onsubmit: async (e) => {
       e.preventDefault(); btn.disabled = true; aviso.replaceChildren();
-      try { await enviar(Object.fromEntries(new FormData(form))); }
+      try { const fd = new FormData(form); await enviar(Object.fromEntries(fd), fd); }
       catch (err) { aviso.replaceChildren(erro(err.message)); btn.disabled = false; }
     },
   }, aviso, ...campos, btn);
@@ -105,29 +107,121 @@ async function telaLista() {
   } catch (e) { main.append(erro(e.message)); }
 }
 
-function telaNova() {
-  const main = mostra('Nova pelada', h('p', { class: 'sub' }, 'O sorteio roda sozinho no horário limite.'));
-  main.append(formulario([
-    campo('Local', 'local', { required: true }),
+const valorBR = (c) => (c / 100).toFixed(2).replace('.', ',');
+
+// Data (dd/mm/aaaa) e hora (hh:mm) em campos separados, sempre no horário de Brasília
+function campoDataHora(legenda, nome, ms) {
+  const ent = (rotulo, sufixo, attrs, mascara, valor) => h('label', {}, rotulo,
+    h('input', { name: `${nome}_${sufixo}`, required: true, autocomplete: 'off', inputmode: 'numeric', value: valor ?? '', ...attrs,
+      oninput: (e) => { e.target.value = mascara(e.target.value); } }));
+  return h('fieldset', { class: 'grupo' }, h('legend', {}, legenda),
     h('div', { class: 'dupla' },
-      campo('Data e hora do jogo', 'data_hora', { type: 'datetime-local', required: true }),
-      campo('Limite para pagar e sortear', 'limite_sorteio', { type: 'datetime-local', required: true })),
+      ent('Data', 'data', { placeholder: 'dd/mm/aaaa', maxlength: 10, pattern: '\\d{2}/\\d{2}/\\d{4}', title: 'Use dd/mm/aaaa' }, mascaraData, ms && dataBR(ms)),
+      ent('Hora', 'hora', { placeholder: 'hh:mm', maxlength: 5, pattern: '\\d{2}:\\d{2}', title: 'Use hh:mm (24 horas)' }, mascaraHora, ms && horaBR(ms))));
+}
+
+function formPelada(p, rotulo, enviar) {
+  const tipo = (v, txt) => h('option', { value: v, selected: p?.tipo_sorteio === v }, txt);
+  return formulario([
+    campo('Local', 'local', { required: true, value: p?.local ?? '' }),
+    campoDataHora('Dia e hora do jogo (horário de Brasília)', 'jogo', p?.data_hora),
+    campoDataHora('Prazo para pagar e sortear (horário de Brasília)', 'limite', p?.limite_sorteio),
     h('div', { class: 'dupla' },
-      campo('Valor por jogador (R$)', 'valor', { inputmode: 'decimal', required: true, placeholder: '20,00' }),
-      campo('Jogadores por time', 'tamanho_time', { type: 'number', min: 2, value: 5, required: true })),
-    campo('Total de vagas (opcional)', 'vagas', { type: 'number', min: 1, placeholder: 'Padrão: dois times cheios' }),
+      campo('Valor por jogador (R$)', 'valor', { inputmode: 'decimal', required: true, placeholder: '20,00', value: p ? valorBR(p.valor_centavos) : '' }),
+      campo('Jogadores por time', 'tamanho_time', { type: 'number', min: 2, required: true, value: p?.tamanho_time ?? 5 })),
+    campo('Total de vagas', 'vagas', { type: 'number', min: 1, value: p?.vagas ?? '', placeholder: 'Padrão: dois times cheios' }),
     h('label', {}, 'Tipo de sorteio', h('select', { name: 'tipo_sorteio' },
-      h('option', { value: 'NIVEL_TECNICO' }, 'Equilibrado por nível'), h('option', { value: 'ALEATORIO' }, 'Aleatório'))),
-  ], 'Criar pelada', async (d) => {
+      tipo('NIVEL_TECNICO', 'Equilibrado por nível'), tipo('ALEATORIO', 'Aleatório'))),
+  ], rotulo, async (d) => {
     const valor = Math.round(parseFloat(String(d.valor).replace(',', '.')) * 100);
     if (Number.isNaN(valor) || valor < 0) throw new Error('Informe um valor válido, como 20,00.');
     const tamanho = Number(d.tamanho_time);
-    const p = await api('POST', '/peladas', {
-      local: d.local, data_hora: new Date(d.data_hora).toISOString(), limite_sorteio: new Date(d.limite_sorteio).toISOString(),
+    await enviar({
+      local: d.local, data_hora: paraISO(d.jogo_data, d.jogo_hora), limite_sorteio: paraISO(d.limite_data, d.limite_hora),
       valor_centavos: valor, tamanho_time: tamanho, vagas: d.vagas ? Number(d.vagas) : tamanho * 2, tipo_sorteio: d.tipo_sorteio,
     });
+  });
+}
+
+function telaNova() {
+  const main = mostra('Nova pelada', h('p', { class: 'sub' }, 'O sorteio roda sozinho no horário limite.'));
+  main.append(formPelada(null, 'Criar pelada', async (dados) => {
+    const p = await api('POST', '/peladas', dados);
     location.hash = `#/pelada/${p.id}`;
   }));
+}
+
+async function telaEditar(id) {
+  const main = mostra('Editar pelada');
+  try {
+    const p = await api('GET', `/peladas/${id}`);
+    if (!p.sou_organizador || p.status !== 'ABERTA') return main.append(erro('Só o organizador pode editar, e apenas antes do sorteio.'));
+    main.append(
+      h('p', { class: 'sub' }, p.inscritos.length ? 'Já há inscritos: o valor fica travado e o total de vagas não pode ficar abaixo do número de inscritos.' : 'Você pode ajustar tudo enquanto ninguém se inscreveu.'),
+      formPelada(p, 'Salvar alterações', async (dados) => {
+        await api('PATCH', `/peladas/${id}`, dados);
+        location.hash = `#/pelada/${id}`;
+      }),
+      h('p', { style: 'margin-top:16px' }, h('a', { href: `#/pelada/${id}` }, 'Cancelar e voltar')));
+  } catch (e) { main.append(erro(e.message)); }
+}
+
+async function excluirPelada(p) {
+  if (!confirm('Excluir esta pelada? Essa ação não pode ser desfeita.')) return 'cancelado';
+  try { await api('DELETE', `/peladas/${p.id}`); }
+  catch (e) {
+    if (e.status !== 409 || !e.dados?.pagamentos_confirmados) throw e;
+    if (!confirm(`${e.message}\n\nExcluir mesmo assim?`)) return 'cancelado';
+    await api('DELETE', `/peladas/${p.id}?forcar=1`);
+  }
+  location.hash = '#/peladas';
+  return 'saiu';
+}
+
+// ---------- Perfil ----------
+const SECUNDARIAS = [['ZAGA', 'Zaga'], ['MEIO', 'Meio-campo'], ['ATAQUE', 'Ataque']];
+
+function telaPerfil() {
+  const me = state.me;
+  const main = mostra('Meu perfil', h('p', { class: 'sub' }, me.email));
+  const msg = h('div', { role: 'status' });
+  const pos = (v, t) => h('option', { value: v, selected: me.posicao_principal === v }, t);
+
+  main.append(msg, formulario([
+    campo('Nome completo', 'nome', { required: true, value: me.nome, autocomplete: 'name' }),
+    campo('Apelido', 'apelido', { required: true, value: me.apelido }),
+    h('label', {}, 'Posição principal', h('select', { name: 'posicao_principal' }, pos('LINHA', 'Linha'), pos('GOLEIRO', 'Goleiro'))),
+    h('fieldset', { class: 'grupo' }, h('legend', {}, 'Outras posições que você joga'),
+      SECUNDARIAS.map(([v, t]) => h('label', { class: 'chk' },
+        h('input', { type: 'checkbox', name: 'sec', value: v, checked: me.posicoes_secundarias.includes(v) }), t))),
+    h('p', { class: 'meta' }, `Nota média: ${me.nota_media.toFixed(1)} · Partidas: ${me.partidas}`),
+  ], 'Salvar dados', async (d, fd) => {
+    state.me = await api('PATCH', '/me', {
+      nome: d.nome, apelido: d.apelido, posicao_principal: d.posicao_principal, posicoes_secundarias: fd.getAll('sec'),
+    });
+    msg.replaceChildren(ok('Dados salvos.'));
+    window.scrollTo({ top: 0 });
+  }));
+
+  main.append(h('h2', {}, 'Trocar senha'), formulario([
+    campo('Senha atual', 'senha_atual', { type: 'password', required: true, autocomplete: 'current-password' }),
+    campo('Nova senha (mínimo 6 caracteres)', 'nova_senha', { type: 'password', required: true, minlength: 6, autocomplete: 'new-password' }),
+  ], 'Trocar senha', async (d) => {
+    await api('PATCH', '/me/senha', d);
+    msg.replaceChildren(ok('Senha alterada.'));
+    document.querySelectorAll('input[type=password]').forEach((i) => { i.value = ''; });
+    window.scrollTo({ top: 0 });
+  }));
+
+  main.append(h('h2', {}, 'Excluir conta'),
+    h('p', { class: 'meta' }, 'Seus dados pessoais são apagados e você não consegue mais entrar. O nome some das peladas antigas, mas os times continuam registrados. Não é possível excluir se você organiza peladas abertas ou tem vaga paga em uma pelada ainda aberta.'),
+    h('div', { class: 'perigo' }, formulario([
+      campo('Confirme com sua senha', 'senha', { type: 'password', required: true, autocomplete: 'current-password' }),
+    ], 'Excluir minha conta', async (d) => {
+      if (!confirm('Excluir sua conta de forma definitiva?')) return;
+      await api('DELETE', '/me', { senha: d.senha });
+      sair();
+    })));
 }
 
 async function telaPelada(id) {
@@ -152,7 +246,7 @@ async function detalhe(p, recarrega) {
   const acao = (rotulo, fn, cls = '') => {
     const b = h('button', { type: 'button', class: cls, onclick: async () => {
       b.disabled = true;
-      try { await fn(); await recarrega(); } catch (e) { f.prepend(erro(e.message)); b.disabled = false; }
+      try { if (await fn() !== 'saiu') await recarrega(); } catch (e) { f.prepend(erro(e.message)); b.disabled = false; }
     } }, rotulo);
     return b;
   };
@@ -191,13 +285,17 @@ async function detalhe(p, recarrega) {
     p.sou_organizador && p.status === 'ABERTA' && p.tipo_sorteio === 'NIVEL_TECNICO' && nivelEditor(p, i)))));
 
   // --- Organizador ---
-  if (p.sou_organizador && p.status === 'ABERTA') {
-    f.append(h('h2', {}, 'Organização'),
+  if (p.sou_organizador) {
+    f.append(h('h2', {}, 'Organização'));
+    if (p.status === 'ABERTA') f.append(
       h('p', { class: 'meta' }, 'O sorteio acontece sozinho no horário limite. Só entram jogadores com pagamento confirmado.'),
-      h('div', { class: 'acoes' }, acao('Sortear times agora', async () => {
-        if (!confirm('Sortear agora? Pagamentos pendentes serão cancelados.')) throw new Error('Sorteio cancelado.');
-        await api('POST', `/peladas/${p.id}/sorteio`, {});
-      })));
+      h('div', { class: 'acoes' },
+        h('a', { class: 'btn sec', href: `#/pelada/${p.id}/editar` }, 'Editar pelada'),
+        acao('Sortear times agora', async () => {
+          if (!confirm('Sortear agora? Pagamentos pendentes serão cancelados.')) return 'cancelado';
+          await api('POST', `/peladas/${p.id}/sorteio`, {});
+        })));
+    f.append(h('div', { class: 'acoes' }, acao('Excluir pelada', () => excluirPelada(p), 'perigo')));
   }
 
   // --- Times ---
@@ -227,9 +325,11 @@ function nivelEditor(p, i) {
 
 // ---------- Roteamento ----------
 function route() {
-  const [, rota, arg] = location.hash.split('/');
+  const [, rota, arg, sub] = location.hash.split('/');
   if (!state.me) return rota === 'cadastro' ? telaEntrar(true) : telaEntrar(false);
   if (rota === 'nova') return telaNova();
+  if (rota === 'perfil') return telaPerfil();
+  if (rota === 'pelada' && arg && sub === 'editar') return telaEditar(arg);
   if (rota === 'pelada' && arg) return telaPelada(arg);
   if (rota === 'entrar' || rota === 'cadastro' || !rota) { location.hash = '#/peladas'; return; }
   return telaLista();

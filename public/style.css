@@ -57,3 +57,12 @@ button:disabled{opacity:.55;cursor:wait}
 .vazio{text-align:center;color:var(--suave);padding:26px 10px}
 .acoes{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
 @media(prefers-reduced-motion:no-preference){button{transition:background .15s}}
+
+fieldset.grupo{border:0;margin:0;padding:0;display:grid;gap:10px}
+fieldset.grupo legend{font-weight:600;font-size:15px;padding:0;margin-bottom:6px}
+label.chk{display:flex;gap:10px;align-items:center;font-weight:500;font-size:17px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--grama)}
+button.perigo{background:#fff;color:var(--vermelho);border:1.5px solid var(--vermelho)}
+button.perigo:hover{background:#f7d9d6}
+.perigo form button{background:var(--vermelho);color:#fff;border:0}
+.perigo form button:hover{background:#a82b22}
