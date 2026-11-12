@@ -14,7 +14,8 @@ export function openDb(file = ':memory:') {
       posicao_principal TEXT NOT NULL DEFAULT 'LINHA' CHECK (posicao_principal IN ('GOLEIRO','LINHA')),
       posicoes_secundarias TEXT NOT NULL DEFAULT '[]',
       nota_media REAL NOT NULL DEFAULT 3.0,
-      partidas INTEGER NOT NULL DEFAULT 0
+      partidas INTEGER NOT NULL DEFAULT 0,
+      excluido_em INTEGER
     );
     CREATE TABLE IF NOT EXISTS peladas (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,5 +48,7 @@ export function openDb(file = ':memory:') {
       UNIQUE (pelada_id, user_id)
     );
   `);
+  const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!cols.includes('excluido_em')) db.exec('ALTER TABLE users ADD COLUMN excluido_em INTEGER');
   return db;
 }

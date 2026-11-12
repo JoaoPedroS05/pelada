@@ -8,7 +8,28 @@ import {
 } from './services.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
-const exige = (cond, msg, status = 400) => { if (!cond) throw new HttpError(status, msg); };
+const exige = (cond, msg, status = 400, dados) => { if (!cond) throw new HttpError(status, msg, dados); };
+
+// Valida os campos de uma pelada; em edição, `base` traz os valores atuais.
+function dadosPelada(b, base = {}) {
+  const d = {
+    local: typeof b.local === 'string' ? b.local.trim() : base.local,
+    data_hora: b.data_hora !== undefined ? Date.parse(b.data_hora) : base.data_hora,
+    limite_sorteio: b.limite_sorteio !== undefined ? Date.parse(b.limite_sorteio) : base.limite_sorteio,
+    valor_centavos: b.valor_centavos ?? base.valor_centavos,
+    tamanho_time: b.tamanho_time ?? base.tamanho_time,
+    tipo_sorteio: b.tipo_sorteio ?? base.tipo_sorteio,
+  };
+  d.vagas = b.vagas ?? base.vagas ?? d.tamanho_time * 2;
+  exige(d.local, 'Local obrigatório');
+  exige(!Number.isNaN(d.data_hora) && !Number.isNaN(d.limite_sorteio) && d.data_hora && d.limite_sorteio, 'Datas inválidas (use ISO 8601)');
+  exige(d.limite_sorteio <= d.data_hora, 'O horário limite deve ser anterior ao jogo');
+  exige(Number.isInteger(d.valor_centavos) && d.valor_centavos >= 0, 'valor_centavos inválido');
+  exige(Number.isInteger(d.tamanho_time) && d.tamanho_time >= 2, 'tamanho_time inválido');
+  exige(['ALEATORIO', 'NIVEL_TECNICO'].includes(d.tipo_sorteio), 'tipo_sorteio inválido');
+  exige(Number.isInteger(d.vagas) && d.vagas >= 1, 'vagas inválido');
+  return d;
+}
 const pub = ({ senha_hash, ...u }) => ({ ...u, posicoes_secundarias: JSON.parse(u.posicoes_secundarias) });
 
 export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now(), devPay = false }) {
@@ -20,6 +41,8 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
   const auth = (req, _res, next) => {
     const p = verificaToken((req.headers.authorization || '').replace('Bearer ', ''), secret, now());
     if (!p) return next(new HttpError(401, 'Não autenticado'));
+    const u = db.prepare('SELECT excluido_em FROM users WHERE id=?').get(p.sub);
+    if (!u || u.excluido_em) return next(new HttpError(401, 'Não autenticado'));
     req.userId = p.sub; next();
   };
   const getPelada = (id) => {
@@ -64,22 +87,67 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     res.json(pub(db.prepare('SELECT * FROM users WHERE id=?').get(req.userId)));
   }));
 
+  app.patch('/me/senha', auth, wrap((req, res) => {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
+    exige(verificaSenha(req.body.senha_atual || '', u.senha_hash), 'Senha atual incorreta', 403);
+    exige(req.body.nova_senha && req.body.nova_senha.length >= 6, 'A nova senha deve ter ao menos 6 caracteres');
+    db.prepare('UPDATE users SET senha_hash=? WHERE id=?').run(hashSenha(req.body.nova_senha), u.id);
+    res.json({ ok: true });
+  }));
+
+  // Exclusão de conta = anonimização (preserva o histórico de times de outras pessoas)
+  app.delete('/me', auth, wrap((req, res) => {
+    const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
+    exige(verificaSenha(req.body?.senha || '', u.senha_hash), 'Senha incorreta', 403);
+    const org = db.prepare(`SELECT COUNT(*) c FROM peladas WHERE organizador_id=? AND status='ABERTA'`).get(u.id).c;
+    exige(!org, `Você organiza ${org} pelada(s) aberta(s). Exclua ou conclua antes de excluir a conta.`, 409);
+    const pagas = db.prepare(`SELECT COUNT(*) c FROM inscricoes i JOIN peladas p ON p.id=i.pelada_id
+      WHERE i.user_id=? AND p.status='ABERTA' AND i.status='CONFIRMADO'`).get(u.id).c;
+    exige(!pagas, `Você tem vaga paga em ${pagas} pelada(s) aberta(s). Fale com o organizador sobre o reembolso antes de excluir a conta.`, 409);
+    db.transaction(() => {
+      db.prepare(`UPDATE inscricoes SET status='CANCELADO' WHERE user_id=? AND status='PENDENTE_PAGAMENTO'`).run(u.id);
+      db.prepare(`UPDATE users SET email=?, senha_hash=?, nome='Conta excluída', apelido='Ex-jogador',
+        posicoes_secundarias='[]', excluido_em=? WHERE id=?`)
+        .run(`removido-${u.id}@excluido.invalid`, hashSenha(randomBytes(16).toString('hex')), now(), u.id);
+    })();
+    res.json({ ok: true });
+  }));
+
   // ---- Módulo 2: criação de peladas ----
   app.post('/peladas', auth, wrap((req, res) => {
-    const b = req.body;
-    const data = Date.parse(b.data_hora), limite = Date.parse(b.limite_sorteio);
-    exige(b.local, 'Local obrigatório');
-    exige(!isNaN(data) && !isNaN(limite), 'Datas inválidas (use ISO 8601)');
-    exige(limite <= data, 'O horário limite deve ser anterior ao jogo');
-    exige(Number.isInteger(b.valor_centavos) && b.valor_centavos >= 0, 'valor_centavos inválido');
-    exige(Number.isInteger(b.tamanho_time) && b.tamanho_time >= 2, 'tamanho_time inválido');
-    exige(['ALEATORIO', 'NIVEL_TECNICO'].includes(b.tipo_sorteio), 'tipo_sorteio inválido');
-    const vagas = b.vagas ?? b.tamanho_time * 2;
-    exige(Number.isInteger(vagas) && vagas >= 1, 'vagas inválido');
+    const d = dadosPelada(req.body);
     const { lastInsertRowid: id } = db.prepare(`INSERT INTO peladas
       (organizador_id,local,data_hora,limite_sorteio,valor_centavos,tamanho_time,vagas,tipo_sorteio)
-      VALUES (?,?,?,?,?,?,?,?)`).run(req.userId, b.local, data, limite, b.valor_centavos, b.tamanho_time, vagas, b.tipo_sorteio);
+      VALUES (?,?,?,?,?,?,?,?)`).run(req.userId, d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio);
     res.status(201).json(getPelada(id));
+  }));
+
+  app.patch('/peladas/:id', auth, wrap((req, res) => {
+    const p = getPelada(req.params.id); soOrganizador(p, req.userId);
+    exige(p.status === 'ABERTA', 'Só é possível alterar peladas abertas (antes do sorteio)', 409);
+    expirarPendentes(db, p.id, now());
+    const d = dadosPelada(req.body, p);
+    const ocupadas = vagasOcupadas(db, p.id);
+    exige(d.vagas >= ocupadas, `Já há ${ocupadas} vaga(s) ocupada(s); o total não pode ser menor que isso`, 409);
+    exige(d.valor_centavos === p.valor_centavos || ocupadas === 0,
+      'O valor não pode mudar depois que há inscritos, pois eles já geraram PIX com o valor atual', 409);
+    db.prepare(`UPDATE peladas SET local=?, data_hora=?, limite_sorteio=?, valor_centavos=?, tamanho_time=?, vagas=?, tipo_sorteio=? WHERE id=?`)
+      .run(d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio, p.id);
+    res.json(getPelada(p.id));
+  }));
+
+  app.delete('/peladas/:id', auth, wrap((req, res) => {
+    const p = getPelada(req.params.id); soOrganizador(p, req.userId);
+    const pagos = p.valor_centavos > 0
+      ? db.prepare(`SELECT COUNT(*) c FROM inscricoes WHERE pelada_id=? AND status IN ('CONFIRMADO','REEMBOLSAR')`).get(p.id).c : 0;
+    exige(pagos === 0 || req.query.forcar === '1',
+      `Há ${pagos} pagamento(s) confirmado(s). Ao excluir, o reembolso fica por sua conta.`, 409, { pagamentos_confirmados: pagos });
+    db.transaction(() => {
+      db.prepare('DELETE FROM inscricoes WHERE pelada_id=?').run(p.id);
+      db.prepare('DELETE FROM times WHERE pelada_id=?').run(p.id);
+      db.prepare('DELETE FROM peladas WHERE id=?').run(p.id);
+    })();
+    res.json({ ok: true, reembolsos_pendentes: pagos });
   }));
 
   // ---- Módulo 3: detalhes, inscrição e pagamento ----
@@ -177,7 +245,7 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
 
   app.use((err, _req, res, _next) => {
     if (!(err instanceof HttpError)) console.error(err);
-    res.status(err.status || 500).json({ erro: err.status ? err.message : 'Erro interno' });
+    res.status(err.status || 500).json({ erro: err.status ? err.message : 'Erro interno', ...err.dados });
   });
   return app;
 }

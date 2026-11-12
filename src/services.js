@@ -3,7 +3,7 @@ import { sortear } from './draw.js';
 export const PIX_TTL_MS = 15 * 60 * 1000;
 
 export class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, dados) { super(message); this.status = status; this.dados = dados; }
 }
 
 export function expirarPendentes(db, peladaId, agora) {
@@ -56,7 +56,7 @@ export function escalacao(db, peladaId) {
 }
 
 export function textoWhatsApp(pelada, times) {
-  const data = new Date(pelada.data_hora).toLocaleString('pt-BR', { timeZone: 'America/Recife' });
+  const data = new Date(pelada.data_hora).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
   const blocos = times.map((t) =>
     `*${t.nome}* (nível ${t.media.toFixed(1)})\n` +
     t.jogadores.map((j) => `${j.posicao === 'GOLEIRO' ? '🧤' : '⚽'} ${j.apelido}`).join('\n'));
