@@ -134,7 +134,7 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 | 1bad218 | feat(web): fase 3 - fila, avisos, placar, histórico e moderação na interface |
 | 5809b1d | docs(plan): Fase 3 concluída e identidade git configurada |
 | 77e3cd0 | docs(plan): atualizar hashes do log após reescrever o histórico com a identidade do dono |
-| (este commit) | feat: PIX manual com QR Code e confirmação pelo organizador |
+| 8140122 | feat: PIX manual com QR Code e confirmação pelo organizador |
 
 ## 🔌 Referência rápida da API
 `POST /auth/register` · `POST /auth/login` · `GET /me` · `POST /peladas` · `GET /peladas` · `GET /peladas/:id` (inclui inscritos e `minha_inscricao`) · `PATCH /me` · `PATCH /peladas/:id` · `DELETE /peladas/:id[?forcar=1]` · `PATCH /me/senha` · `DELETE /me` · `GET /peladas/:id/avaliacoes` · `PUT /peladas/:id/avaliacoes/:userId` (body `{nota}`) · `POST /peladas/:id/encerrar` · `POST /peladas/:id/fila` · `DELETE /peladas/:id/fila` · `DELETE /peladas/:id/inscricao` · `POST /peladas/:id/reembolsos/:userId/concluir` · `PUT /peladas/:id/resultado` (body `{placares:[{time_id,gols}]}`) · `GET /me/estatisticas` · `GET /jogadores/:id/estatisticas` · `GET /peladas/:id/moderacao` · `PUT /peladas/:id/moderacao/:avaliadorId` (body `{anulada}`) · `GET /notificacoes` · `POST /notificacoes/lidas` · `POST /peladas/:id/inscricao/informar-pagamento` · `POST /peladas/:id/pagamentos/:userId/confirmar` · `POST /peladas/:id/pagamentos/:userId/recusar` · `POST /dev/pagar` (só modo mock) · `GET /config` · `POST /peladas/:id/inscricao` · `POST /webhooks/pix` (header `x-webhook-secret`) · `PATCH /peladas/:id/jogadores/:userId/nivel` · `POST /peladas/:id/sorteio` · `GET /peladas/:id/times`
