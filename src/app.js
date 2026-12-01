@@ -10,7 +10,8 @@ import {
   fecharSeVencida, estadoJanela, fimDaPartida, JANELA_MS, avaliar, encerrarPelada, recalcularRating,
   notaDaPelada, votantesSuspeitos, anularVotos,
 } from './avaliacao.js';
-import { serializado, criarCobranca, promoverFila, filaDaPelada } from './fila.js';
+import { serializado, criarCobranca, promoverFila, filaDaPelada, copiaEColaAtual } from './fila.js';
+import { CHAVE_PIX_VALIDA, qrDataUrl } from './pixmanual.js';
 import { estatisticasJogador } from './estatisticas.js';
 import { notifica } from './notificacoes.js';
 
@@ -18,7 +19,8 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(nex
 const exige = (cond, msg, status = 400, dados) => { if (!cond) throw new HttpError(status, msg, dados); };
 
 // Valida os campos de uma pelada; em edição, `base` traz os valores atuais.
-function dadosPelada(b, base = {}) {
+// `exigeChave`: no modo manual, pelada paga precisa da chave PIX do organizador.
+function dadosPelada(b, base = {}, exigeChave = false) {
   const d = {
     local: typeof b.local === 'string' ? b.local.trim() : base.local,
     data_hora: b.data_hora !== undefined ? Date.parse(b.data_hora) : base.data_hora,
@@ -27,25 +29,31 @@ function dadosPelada(b, base = {}) {
     tamanho_time: b.tamanho_time ?? base.tamanho_time,
     tipo_sorteio: b.tipo_sorteio ?? base.tipo_sorteio,
     duracao_min: b.duracao_min ?? base.duracao_min ?? 60,
+    pix_chave: b.pix_chave !== undefined ? (String(b.pix_chave ?? '').trim() || null) : (base.pix_chave ?? null),
   };
   d.vagas = b.vagas ?? base.vagas ?? d.tamanho_time * 2;
   exige(d.local, 'Local obrigatório');
   exige(!Number.isNaN(d.data_hora) && !Number.isNaN(d.limite_sorteio) && d.data_hora && d.limite_sorteio, 'Datas inválidas (use ISO 8601)');
   exige(d.limite_sorteio <= d.data_hora, 'O horário limite deve ser anterior ao jogo');
   exige(Number.isInteger(d.valor_centavos) && d.valor_centavos >= 0, 'valor_centavos inválido');
+  const msgChave = 'Informe uma chave PIX válida, sem espaços: CPF/CNPJ só com números, e-mail, telefone com +55 e DDD (ex.: +5581999998888) ou chave aleatória';
+  if (exigeChave && d.valor_centavos > 0) exige(d.pix_chave && CHAVE_PIX_VALIDA.test(d.pix_chave), msgChave);
+  else if (d.pix_chave) exige(CHAVE_PIX_VALIDA.test(d.pix_chave), msgChave);
   exige(Number.isInteger(d.tamanho_time) && d.tamanho_time >= 2, 'tamanho_time inválido');
   exige(['ALEATORIO', 'NIVEL_TECNICO'].includes(d.tipo_sorteio), 'tipo_sorteio inválido');
   exige(Number.isInteger(d.vagas) && d.vagas >= 1, 'vagas inválido');
   exige(Number.isInteger(d.duracao_min) && d.duracao_min >= 15 && d.duracao_min <= 360, 'A duração deve ficar entre 15 e 360 minutos');
   return d;
 }
+const semChave = ({ pix_chave, ...p }) => p; // a chave PIX só aparece para o organizador (pode ser o CPF dele)
 const pub = ({ senha_hash, ...u }) => ({ ...u, posicoes_secundarias: JSON.parse(u.posicoes_secundarias) });
 
 export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now(), devPay = false }) {
+  const pixManual = pix?.manual === true;
   const app = express();
   app.use(express.json());
   app.use(express.static(join(dirname(fileURLToPath(import.meta.url)), '..', 'public')));
-  app.get('/config', (_req, res) => res.json({ dev: devPay }));
+  app.get('/config', (_req, res) => res.json({ dev: devPay, pix_manual: pixManual }));
 
   const auth = (req, _res, next) => {
     const p = verificaToken((req.headers.authorization || '').replace('Bearer ', ''), secret, now());
@@ -129,10 +137,10 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
 
   // ---- Módulo 2: criação de peladas ----
   app.post('/peladas', auth, wrap((req, res) => {
-    const d = dadosPelada(req.body);
+    const d = dadosPelada(req.body, {}, pixManual);
     const { lastInsertRowid: id } = db.prepare(`INSERT INTO peladas
-      (organizador_id,local,data_hora,limite_sorteio,valor_centavos,tamanho_time,vagas,tipo_sorteio,duracao_min)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(req.userId, d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio, d.duracao_min);
+      (organizador_id,local,data_hora,limite_sorteio,valor_centavos,tamanho_time,vagas,tipo_sorteio,duracao_min,pix_chave)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(req.userId, d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio, d.duracao_min, d.pix_chave);
     res.status(201).json(getPelada(id));
   }));
 
@@ -140,13 +148,13 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     const p = getPelada(req.params.id); soOrganizador(p, req.userId);
     exige(p.status === 'ABERTA', 'Só é possível alterar peladas abertas (antes do sorteio)', 409);
     expirarPendentes(db, p.id, now());
-    const d = dadosPelada(req.body, p);
+    const d = dadosPelada(req.body, p, pixManual);
     const ocupadas = vagasOcupadas(db, p.id);
     exige(d.vagas >= ocupadas, `Já há ${ocupadas} vaga(s) ocupada(s); o total não pode ser menor que isso`, 409);
     exige(d.valor_centavos === p.valor_centavos || ocupadas === 0,
       'O valor não pode mudar depois que há inscritos, pois eles já geraram PIX com o valor atual', 409);
-    db.prepare(`UPDATE peladas SET local=?, data_hora=?, limite_sorteio=?, valor_centavos=?, tamanho_time=?, vagas=?, tipo_sorteio=?, duracao_min=? WHERE id=?`)
-      .run(d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio, d.duracao_min, p.id);
+    db.prepare(`UPDATE peladas SET local=?, data_hora=?, limite_sorteio=?, valor_centavos=?, tamanho_time=?, vagas=?, tipo_sorteio=?, duracao_min=?, pix_chave=? WHERE id=?`)
+      .run(d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio, d.duracao_min, d.pix_chave, p.id);
     await promoverFila(db, pix, p.id, now()); // mais vagas => chama quem está na fila
     res.json(getPelada(p.id));
   })));
@@ -175,7 +183,7 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     const rows = db.prepare(`SELECT * FROM peladas ORDER BY data_hora DESC LIMIT 50`).all();
     res.json(rows.map((p) => {
       expirarPendentes(db, p.id, now());
-      return { ...p, vagas_restantes: p.vagas - vagasOcupadas(db, p.id) };
+      return { ...semChave(p), vagas_restantes: p.vagas - vagasOcupadas(db, p.id) };
     }));
   }));
 
@@ -183,16 +191,23 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     const p = fecharSeVencida(db, getPelada(req.params.id), now());
     await serializado(() => promoverFila(db, pix, p.id, now())); // já expira PIX pendentes e chama a fila
     const souOrg = p.organizador_id === req.userId;
-    const inscritos = db.prepare(`SELECT i.user_id, i.status, i.nivel_organizador, u.apelido, u.posicao_principal posicao, u.nota_media
+    const inscritos = db.prepare(`SELECT i.user_id, i.status, i.nivel_organizador, i.informou_pagamento_em, u.apelido, u.posicao_principal posicao, u.nota_media
       FROM inscricoes i JOIN users u ON u.id=i.user_id
       WHERE i.pelada_id=? AND i.status IN ('CONFIRMADO','PENDENTE_PAGAMENTO') ORDER BY i.id`).all(p.id)
-      .map(({ nivel_organizador, ...r }) => (souOrg ? { ...r, nivel_organizador } : r));
-    const minha = db.prepare('SELECT status, pix_copia_cola, pix_expira_em, origem FROM inscricoes WHERE pelada_id=? AND user_id=?')
-      .get(p.id, req.userId) || null;
+      .map(({ nivel_organizador, informou_pagamento_em, ...r }) =>
+        (souOrg ? { ...r, nivel_organizador, informou_pagamento: Boolean(informou_pagamento_em) } : r));
+    const linha = db.prepare('SELECT status, pix_txid, pix_copia_cola, pix_expira_em, origem, informou_pagamento_em FROM inscricoes WHERE pelada_id=? AND user_id=?')
+      .get(p.id, req.userId);
+    let minha = null;
+    if (linha) {
+      const { pix_txid, ...resto } = linha;
+      const copia = copiaEColaAtual(db, pix, p, linha);
+      minha = { ...resto, pix_copia_cola: copia, pix_qr: pixManual && linha.status === 'PENDENTE_PAGAMENTO' && copia ? await qrDataUrl(copia) : null };
+    }
     const fila = filaDaPelada(db, p.id);
     const pos = fila.findIndex((f) => f.user_id === req.userId);
     res.json({
-      ...p, vagas_restantes: p.vagas - vagasOcupadas(db, p.id), inscritos, minha_inscricao: minha, sou_organizador: souOrg,
+      ...(souOrg ? p : semChave(p)), vagas_restantes: p.vagas - vagasOcupadas(db, p.id), inscritos, minha_inscricao: minha, sou_organizador: souOrg,
       fila_tamanho: fila.length, minha_posicao_fila: pos >= 0 ? pos + 1 : null,
       ...(souOrg && {
         fila: fila.map((f, n) => ({ user_id: f.user_id, apelido: f.apelido, posicao: n + 1 })),
@@ -211,11 +226,12 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     exige(!atual || atual.status !== 'CONFIRMADO', 'Você já está confirmado', 409);
     exige(!atual || atual.status !== 'REEMBOLSAR',
       'Seu pagamento anterior nesta pelada aguarda reembolso do organizador; não é possível se inscrever de novo', 409);
+    const comQr = async (r) => (pixManual && r.pix_copia_cola ? { ...r, pix_qr: await qrDataUrl(r.pix_copia_cola) } : r);
     if (atual?.status === 'PENDENTE_PAGAMENTO')
-      return res.json({ status: atual.status, pix_copia_cola: atual.pix_copia_cola, expira_em: atual.pix_expira_em });
+      return res.json(await comQr({ status: atual.status, pix_copia_cola: copiaEColaAtual(db, pix, p, atual), expira_em: atual.pix_expira_em }));
     exige(vagasOcupadas(db, p.id) < p.vagas, 'Sem vagas disponíveis. Entre na fila de espera.', 409, { fila_disponivel: true });
     db.prepare('DELETE FROM fila_espera WHERE pelada_id=? AND user_id=?').run(p.id, req.userId);
-    res.status(201).json(await criarCobranca({ db, pix, pelada: p, userId: req.userId, agora }));
+    res.status(201).json(await comQr(await criarCobranca({ db, pix, pelada: p, userId: req.userId, agora })));
   })));
 
   // Desistir da vaga (antes do prazo). Vaga paga vira "a reembolsar" para o organizador.
@@ -227,13 +243,57 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     const i = db.prepare('SELECT * FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.userId);
     exige(i && ['PENDENTE_PAGAMENTO', 'CONFIRMADO'].includes(i.status), 'Você não tem vaga nesta pelada', 404);
     const reembolso = i.status === 'CONFIRMADO' && p.valor_centavos > 0;
-    db.prepare('UPDATE inscricoes SET status=? WHERE id=?').run(reembolso ? 'REEMBOLSAR' : 'CANCELADO', i.id);
+    db.prepare('UPDATE inscricoes SET status=?, informou_pagamento_em=NULL WHERE id=?').run(reembolso ? 'REEMBOLSAR' : 'CANCELADO', i.id);
+    if (i.informou_pagamento_em) {
+      const u = db.prepare('SELECT apelido FROM users WHERE id=?').get(req.userId);
+      notifica(db, p.organizador_id, p.id, `${u.apelido} cancelou a vaga da pelada "${p.local}" depois de avisar que tinha pago. Se você recebeu o PIX, devolva o valor.`, agora);
+    }
     if (reembolso) {
       const u = db.prepare('SELECT apelido FROM users WHERE id=?').get(req.userId);
       notifica(db, p.organizador_id, p.id, `${u.apelido} cancelou a vaga paga na pelada "${p.local}". Faça o reembolso e marque como concluído na pelada.`, agora);
     }
     await promoverFila(db, pix, p.id, agora);
     res.json({ ok: true, reembolso });
+  })));
+
+  // ---- Pagamento manual (PIX direto para o organizador) ----
+  // O jogador avisa que pagou; a vaga fica reservada (não expira) até o organizador conferir.
+  app.post('/peladas/:id/inscricao/informar-pagamento', auth, wrap((req, res) => serializado(async () => {
+    const p = getPelada(req.params.id);
+    const agora = now();
+    exige(p.status === 'ABERTA' && agora < p.limite_sorteio, 'Inscrições encerradas', 409);
+    expirarPendentes(db, p.id, agora);
+    const i = db.prepare('SELECT * FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.userId);
+    exige(i?.status === 'PENDENTE_PAGAMENTO', 'Você não tem pagamento pendente nesta pelada', 404);
+    if (!i.informou_pagamento_em) {
+      db.prepare('UPDATE inscricoes SET informou_pagamento_em=? WHERE id=?').run(agora, i.id);
+      const u = db.prepare('SELECT apelido FROM users WHERE id=?').get(req.userId);
+      notifica(db, p.organizador_id, p.id, `${u.apelido} avisou que pagou a vaga da pelada "${p.local}". Confira o PIX e confirme na pelada.`, agora);
+    }
+    res.json({ ok: true });
+  })));
+
+  app.post('/peladas/:id/pagamentos/:userId/confirmar', auth, wrap((req, res) => serializado(async () => {
+    const p = getPelada(req.params.id); soOrganizador(p, req.userId);
+    exige(p.status === 'ABERTA', 'O sorteio já foi feito; não dá mais para confirmar pagamentos', 409);
+    expirarPendentes(db, p.id, now());
+    const i = db.prepare('SELECT * FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.params.userId);
+    exige(i?.status === 'PENDENTE_PAGAMENTO', 'Esse jogador não tem pagamento pendente (o PIX pode ter expirado: peça para ele entrar de novo)', 404);
+    db.prepare(`UPDATE inscricoes SET status='CONFIRMADO' WHERE id=?`).run(i.id);
+    notifica(db, i.user_id, p.id, `Seu pagamento da pelada "${p.local}" foi confirmado pelo organizador. Você está dentro!`, now());
+    res.json({ ok: true });
+  })));
+
+  app.post('/peladas/:id/pagamentos/:userId/recusar', auth, wrap((req, res) => serializado(async () => {
+    const p = getPelada(req.params.id); soOrganizador(p, req.userId);
+    exige(p.status === 'ABERTA', 'O sorteio já foi feito', 409);
+    expirarPendentes(db, p.id, now());
+    const i = db.prepare('SELECT * FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.params.userId);
+    exige(i?.status === 'PENDENTE_PAGAMENTO', 'Esse jogador não tem pagamento pendente', 404);
+    db.prepare(`UPDATE inscricoes SET status='CANCELADO', informou_pagamento_em=NULL WHERE id=?`).run(i.id);
+    notifica(db, i.user_id, p.id, `O organizador não encontrou seu pagamento da pelada "${p.local}" e liberou a vaga. Se você já pagou, fale com ele; também pode tentar entrar de novo.`, now());
+    await promoverFila(db, pix, p.id, now());
+    res.json({ ok: true });
   })));
 
   // Fila de espera

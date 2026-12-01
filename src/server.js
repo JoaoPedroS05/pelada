@@ -9,7 +9,7 @@ const db = openDb(process.env.DB_FILE || 'pelada.db');
 const pix = criaGatewayPix();
 const secret = process.env.AUTH_SECRET || 'dev-secret';
 const app = createApp({
-  db, pix, secret, devPay: (process.env.PIX_PROVIDER || 'mock') === 'mock',
+  db, pix, secret, devPay: (process.env.PIX_PROVIDER || 'manual') === 'mock',
   webhookSecret: process.env.PIX_WEBHOOK_SECRET || 'dev-webhook',
 });
 

@@ -2,7 +2,7 @@
 import { quandoBR, horaBR, dataBR, mascaraData, mascaraHora, paraISO } from './datas.js';
 
 const app = document.getElementById('app');
-const state = { me: null, dev: false, timer: null };
+const state = { me: null, dev: false, pixManual: false, timer: null };
 
 const token = () => localStorage.getItem('token');
 const h = (tag, attrs = {}, ...kids) => {
@@ -132,6 +132,8 @@ function campoDataHora(legenda, nome, ms) {
       ent('Hora', 'hora', { placeholder: 'hh:mm', maxlength: 5, pattern: '\\d{2}:\\d{2}', title: 'Use hh:mm (24 horas)' }, mascaraHora, ms && horaBR(ms))));
 }
 
+const lembrado = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+
 function formPelada(p, rotulo, enviar) {
   const tipo = (v, txt) => h('option', { value: v, selected: p?.tipo_sorteio === v }, txt);
   return formulario([
@@ -144,6 +146,10 @@ function formPelada(p, rotulo, enviar) {
     h('div', { class: 'dupla' },
       campo('Total de vagas', 'vagas', { type: 'number', min: 1, value: p?.vagas ?? '', placeholder: 'Padrão: dois times cheios' }),
       campo('Duração do jogo (min)', 'duracao_min', { type: 'number', min: 15, max: 360, required: true, value: p?.duracao_min ?? 60 })),
+    state.pixManual && campo('Sua chave PIX (para receber dos jogadores)', 'pix_chave', {
+      value: p?.pix_chave ?? lembrado('pix_chave'), placeholder: 'CPF, e-mail, +5581999998888 ou chave aleatória', autocomplete: 'off',
+    }),
+    state.pixManual && h('p', { class: 'meta' }, 'O app gera o QR Code com o valor certo. Você confere o PIX no seu banco e confirma cada pagamento aqui. Deixe em branco só se a pelada for grátis.'),
     h('label', {}, 'Tipo de sorteio', h('select', { name: 'tipo_sorteio' },
       tipo('NIVEL_TECNICO', 'Equilibrado por nível'), tipo('ALEATORIO', 'Aleatório'))),
   ], rotulo, async (d) => {
@@ -154,7 +160,9 @@ function formPelada(p, rotulo, enviar) {
       local: d.local, data_hora: paraISO(d.jogo_data, d.jogo_hora), limite_sorteio: paraISO(d.limite_data, d.limite_hora),
       valor_centavos: valor, tamanho_time: tamanho, vagas: d.vagas ? Number(d.vagas) : tamanho * 2, tipo_sorteio: d.tipo_sorteio,
       duracao_min: Number(d.duracao_min),
+      ...(state.pixManual && { pix_chave: String(d.pix_chave || '').trim() }),
     });
+    if (d.pix_chave) { try { localStorage.setItem('pix_chave', String(d.pix_chave).trim()); } catch {} }
   });
 }
 
@@ -286,12 +294,19 @@ async function detalhe(p, recarrega) {
   else if (m?.status === 'PENDENTE_PAGAMENTO') {
     const codigo = h('textarea', { readonly: true, rows: 3, 'aria-label': 'Código PIX copia e cola' }, m.pix_copia_cola);
     if (m.origem === 'FILA') f.append(ok('Abriu uma vaga e você foi chamado da fila de espera!'));
+    const avisou = Boolean(m.informou_pagamento_em);
     f.append(h('div', { class: 'pix' },
       h('span', { class: 'valor' }, dinheiro(p.valor_centavos)),
-      h('p', {}, `Pague com PIX até ${hora(m.pix_expira_em)} para garantir a vaga. Depois disso ela volta para a lista.`),
+      state.pixManual && m.pix_qr && h('img', { class: 'qr', src: m.pix_qr, alt: 'QR Code PIX para pagar a pelada', width: 220, height: 220 }),
+      avisou
+        ? h('p', {}, 'Você avisou que pagou. Sua vaga está reservada até o organizador conferir o PIX e confirmar.')
+        : h('p', {}, state.pixManual
+            ? `Escaneie o QR Code ou use o copia e cola. Depois de pagar, toque em "Já paguei". Sem isso a vaga volta para a lista às ${hora(m.pix_expira_em)}.`
+            : `Pague com PIX até ${hora(m.pix_expira_em)} para garantir a vaga. Depois disso ela volta para a lista.`),
       codigo,
       h('div', { class: 'acoes' },
         h('button', { type: 'button', onclick: async (e) => { await navigator.clipboard?.writeText(m.pix_copia_cola); e.target.textContent = 'Código copiado'; } }, 'Copiar código'),
+        state.pixManual && !avisou && acao('Já paguei', () => api('POST', `/peladas/${p.id}/inscricao/informar-pagamento`, {})),
         state.dev && acao('Simular pagamento (teste)', () => api('POST', '/dev/pagar', { pelada_id: p.id }), 'sec'),
         aberta && cancelar())));
   } else if (p.status === 'ABERTA' && Date.now() < p.limite_sorteio) {
@@ -311,7 +326,7 @@ async function detalhe(p, recarrega) {
   if (!p.inscritos.length) f.append(h('p', { class: 'vazio' }, 'Ninguém entrou ainda.'));
   else f.append(h('ul', { class: 'lista' }, p.inscritos.map((i) => h('li', {},
     h('span', {}, h('a', { href: `#/jogador/${i.user_id}` }, i.apelido), ' ', i.posicao === 'GOLEIRO' ? h('span', { class: 'gk' }, 'goleiro') : ''),
-    h('span', { class: i.status === 'CONFIRMADO' ? 'etq' : 'etq pend' }, i.status === 'CONFIRMADO' ? 'Pago' : 'Aguardando PIX'),
+    h('span', { class: i.status === 'CONFIRMADO' ? 'etq' : 'etq pend' }, i.status === 'CONFIRMADO' ? 'Pago' : (i.informou_pagamento ? 'Avisou que pagou' : 'Aguardando PIX')),
     p.sou_organizador && p.status === 'ABERTA' && p.tipo_sorteio === 'NIVEL_TECNICO' && nivelEditor(p, i)))));
 
   // --- Organizador ---
@@ -325,6 +340,13 @@ async function detalhe(p, recarrega) {
           if (!confirm('Sortear agora? Pagamentos pendentes serão cancelados.')) return 'cancelado';
           await api('POST', `/peladas/${p.id}/sorteio`, {});
         })));
+    const conferir = p.status === 'ABERTA' ? p.inscritos.filter((i) => i.status === 'PENDENTE_PAGAMENTO' && i.informou_pagamento) : [];
+    if (state.pixManual && conferir.length) f.append(h('h3', {}, `Pagamentos a conferir (${conferir.length})`),
+      h('p', { class: 'meta' }, `Veja no seu banco se chegou ${dinheiro(p.valor_centavos)} de cada um. Se não chegou, recuse para liberar a vaga.`),
+      h('ul', { class: 'lista' }, conferir.map((i) => h('li', {}, h('span', {}, i.apelido),
+        h('span', { class: 'acoes' },
+          acao('Confirmar', () => api('POST', `/peladas/${p.id}/pagamentos/${i.user_id}/confirmar`, {})),
+          acao('Recusar', () => api('POST', `/peladas/${p.id}/pagamentos/${i.user_id}/recusar`, {}), 'perigo'))))));
     if (p.fila?.length) f.append(h('h3', {}, `Fila de espera (${p.fila.length})`),
       h('ol', { class: 'lista-ord' }, p.fila.map((x) => h('li', {}, x.apelido))));
     if (p.reembolsos?.length) f.append(h('h3', {}, 'Reembolsos pendentes'),
@@ -496,7 +518,7 @@ function route() {
 }
 
 (async function iniciar() {
-  try { state.dev = (await (await fetch('/config')).json()).dev; } catch {}
+  try { const c = await (await fetch('/config')).json(); state.dev = c.dev; state.pixManual = c.pix_manual; } catch {}
   if (token()) { try { state.me = await api('GET', '/me'); } catch {} }
   window.addEventListener('hashchange', route);
   route();

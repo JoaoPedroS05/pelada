@@ -11,12 +11,27 @@ export function serializado(fn) {
   return r;
 }
 
+// Código "copia e cola" atual: no modo manual é recalculado da chave PIX da pelada (se o organizador
+// corrigir a chave, quem ainda vai pagar já vê o código certo); nos gateways reais vale o que foi gerado.
+export function copiaEColaAtual(db, pix, pelada, inscricao) {
+  if (!pix.manual || !inscricao?.pix_txid || !pelada.pix_chave) return inscricao?.pix_copia_cola ?? null;
+  const org = db.prepare('SELECT nome FROM users WHERE id=?').get(pelada.organizador_id);
+  return pix.payload({ chave: pelada.pix_chave, valorCentavos: pelada.valor_centavos, nome: org?.nome, txid: inscricao.pix_txid });
+}
+
 export async function criarCobranca({ db, pix, pelada, userId, agora, origem = 'DIRETA' }) {
-  const txid = randomBytes(13).toString('hex');
-  const c = await pix.createCharge({ txid, valorCentavos: pelada.valor_centavos, descricao: `Pelada #${pelada.id}` });
-  const expira = agora + PIX_TTL_MS;
   const atual = db.prepare('SELECT id FROM inscricoes WHERE pelada_id=? AND user_id=?').get(pelada.id, userId);
-  if (atual) db.prepare(`UPDATE inscricoes SET status='PENDENTE_PAGAMENTO', pix_txid=?, pix_copia_cola=?, pix_expira_em=?, origem=? WHERE id=?`)
+  // Pelada grátis no modo manual: não há o que pagar, a vaga já nasce confirmada.
+  if (pix.confirmaGratis && pelada.valor_centavos === 0) {
+    if (atual) db.prepare(`UPDATE inscricoes SET status='CONFIRMADO', pix_txid=NULL, pix_copia_cola=NULL, pix_expira_em=NULL, informou_pagamento_em=NULL, origem=? WHERE id=?`).run(origem, atual.id);
+    else db.prepare(`INSERT INTO inscricoes (pelada_id,user_id,status,origem) VALUES (?,?, 'CONFIRMADO',?)`).run(pelada.id, userId, origem);
+    return { status: 'CONFIRMADO' };
+  }
+  const txid = randomBytes(13).toString('hex');
+  const recebedor = db.prepare('SELECT nome FROM users WHERE id=?').get(pelada.organizador_id);
+  const c = await pix.createCharge({ txid, valorCentavos: pelada.valor_centavos, descricao: `Pelada #${pelada.id}`, pelada, recebedorNome: recebedor?.nome });
+  const expira = agora + PIX_TTL_MS;
+  if (atual) db.prepare(`UPDATE inscricoes SET status='PENDENTE_PAGAMENTO', pix_txid=?, pix_copia_cola=?, pix_expira_em=?, origem=?, informou_pagamento_em=NULL WHERE id=?`)
     .run(txid, c.copiaECola, expira, origem, atual.id);
   else db.prepare(`INSERT INTO inscricoes (pelada_id,user_id,status,pix_txid,pix_copia_cola,pix_expira_em,origem)
     VALUES (?,?, 'PENDENTE_PAGAMENTO',?,?,?,?)`).run(pelada.id, userId, txid, c.copiaECola, expira, origem);
@@ -42,10 +57,13 @@ export async function promoverFila(db, pix, peladaId, agora) {
     if (p.vagas - vagasOcupadas(db, p.id) <= 0) return promovidos;
     const prox = filaDaPelada(db, p.id)[0];
     if (!prox) return promovidos;
-    await criarCobranca({ db, pix, pelada: p, userId: prox.user_id, agora, origem: 'FILA' });
+    let c;
+    try { c = await criarCobranca({ db, pix, pelada: p, userId: prox.user_id, agora, origem: 'FILA' }); }
+    catch (e) { console.error('[fila] não foi possível chamar o próximo:', e.message); return promovidos; } // segue na fila; tenta de novo depois
     db.prepare('DELETE FROM fila_espera WHERE id=?').run(prox.id);
-    notifica(db, prox.user_id, p.id,
-      `Abriu uma vaga na pelada "${p.local}" e você foi chamado da fila! Pague o PIX em até 15 minutos para garantir seu lugar.`, agora);
+    notifica(db, prox.user_id, p.id, c.status === 'CONFIRMADO'
+      ? `Abriu uma vaga na pelada "${p.local}" e você foi chamado da fila! Sua vaga já está confirmada.`
+      : `Abriu uma vaga na pelada "${p.local}" e você foi chamado da fila! Pague o PIX em até 15 minutos para garantir seu lugar.`, agora);
     promovidos++;
   }
 }

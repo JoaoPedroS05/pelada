@@ -8,8 +8,9 @@ export class HttpError extends Error {
 }
 
 export function expirarPendentes(db, peladaId, agora) {
+  // Quem avisou que pagou ("Já paguei") não expira: a vaga fica reservada até o organizador conferir.
   return db.prepare(`UPDATE inscricoes SET status='EXPIRADO'
-    WHERE pelada_id=? AND status='PENDENTE_PAGAMENTO' AND pix_expira_em<=?`).run(peladaId, agora).changes;
+    WHERE pelada_id=? AND status='PENDENTE_PAGAMENTO' AND informou_pagamento_em IS NULL AND pix_expira_em<=?`).run(peladaId, agora).changes;
 }
 
 export const vagasOcupadas = (db, peladaId) =>
@@ -32,8 +33,11 @@ export function realizarSorteio(db, peladaId, agora) {
   try { times = sortear(p.tipo_sorteio, jogadores, p.tamanho_time); }
   catch (e) { throw new HttpError(422, e.message); }
 
+  const naoConfirmados = db.prepare(`SELECT user_id FROM inscricoes WHERE pelada_id=? AND status='PENDENTE_PAGAMENTO'`).all(p.id);
   db.transaction(() => {
     db.prepare(`UPDATE inscricoes SET status='CANCELADO' WHERE pelada_id=? AND status='PENDENTE_PAGAMENTO'`).run(p.id);
+    for (const { user_id } of naoConfirmados)
+      notifica(db, user_id, p.id, `Seu pagamento da pelada "${p.local}" não foi confirmado antes do sorteio e sua vaga foi cancelada. Se você já pagou, fale com o organizador.`, agora);
     times.forEach((t, i) => {
       const media = t.jogadores.reduce((s, j) => s + j.nota, 0) / t.jogadores.length;
       const { lastInsertRowid } = db.prepare('INSERT INTO times (pelada_id,nome,media) VALUES (?,?,?)')

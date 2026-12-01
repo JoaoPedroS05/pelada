@@ -81,6 +81,8 @@ export function openDb(file = ':memory:') {
   adiciona('inscricoes', 'origem', "TEXT NOT NULL DEFAULT 'DIRETA'");
   adiciona('times', 'gols', 'INTEGER');
   adiciona('avaliacoes', 'anulada', 'INTEGER NOT NULL DEFAULT 0');
+  adiciona('peladas', 'pix_chave', 'TEXT');                // chave PIX do organizador (modo manual)
+  adiciona('inscricoes', 'informou_pagamento_em', 'INTEGER'); // "Já paguei": segura a vaga até o organizador conferir
   const colsP = db.prepare('PRAGMA table_info(peladas)').all().map((c) => c.name);
   if (!colsP.includes('duracao_min')) db.exec('ALTER TABLE peladas ADD COLUMN duracao_min INTEGER NOT NULL DEFAULT 60');
   const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
