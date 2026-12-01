@@ -6,14 +6,20 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 ---
 
 ## ▶️ PONTO DE RETOMADA (leia primeiro)
-- **Stack:** Node 22 + Express + better-sqlite3 (ESM); frontend em JS puro (`public/`), servido pelo próprio Express. Testes: `npm test` (23 passando). Rodar: `npm start` e abrir http://localhost:3000.
-- **Estado:** Fases 1 e 2 prontas, exceto o gateway PIX real (hoje `MockPix` + botão "Simular pagamento (teste)" e `POST /dev/pagar`, só no modo mock).
-- **Última rodada (Fase 2):** avaliação pós-jogo. Nova coluna `peladas.duracao_min` (padrão 60) define o fim da partida; janela de avaliação = fim da partida até +24h; só quem tem `time_id` avalia e só o mesmo time; notas 1–5 inteiras, anônimas, editáveis dentro da janela; encerramento automático (job de 30s + fechamento "preguiçoso" ao consultar) ou manual pelo organizador (`POST /peladas/:id/encerrar`, só depois do fim da partida); `users.nota_media` = média das médias por pelada nas **últimas 10 peladas encerradas** (sem votos = 3.0) e `users.partidas` = peladas encerradas em que jogou; excluir pelada encerrada recalcula as notas. A lista de peladas agora mostra também as encerradas.
-- **Correção:** a interface escrevia "false" ao lado de inscritos (`cond && elemento` virava texto). `h()` em `public/app.js` agora ignora `false/null`.
-- **Próximo passo:** (1) gateway PIX real, ver "Decisão: InfinitePay" abaixo (aguardando confirmação do dono do projeto); (2) PWA instalável (service worker) e QR Code do PIX; (3) Fase 3 (fila de espera, histórico de estatísticas, moderação de notas).
-- **Decisões de design:** valores em centavos; datas em epoch ms no banco, ISO 8601 na API; interface sempre em dd/mm/aaaa e 24h no fuso de Brasília (`public/datas.js`); nº de times = max(2, floor(jogadores/tamanho_time)); goleiros excedentes viram linha; só `CONFIRMADO` entra no sorteio; PIX pago após expirar e sem vaga => `REEMBOLSAR`; sorteio automático via `setInterval` de 30s; frontend usa hash-routing e nunca `innerHTML`.
-- **Regras de gestão:** editar pelada só antes do sorteio (com inscritos o valor fica travado e `vagas` não cai abaixo das ocupadas); excluir pelada com pagamentos exige `?forcar=1`; excluir conta anonimiza e é bloqueado com pelada aberta organizada ou vaga paga em pelada aberta; migrações automáticas de `users.excluido_em` e `peladas.duracao_min`.
-- **Pendências conhecidas:** rate limit; login Google/WhatsApp; fila de espera (hoje 409 sem vagas); troca de e-mail; reembolso automático; moderação de notas (uma única nota 1 ou 5 já move bastante a média de quem tem poucas peladas; considerar mínimo de votos ou nota inicial como "prior"); frontend sem teste automatizado no repositório (validado com simulação jsdom fora do repo); token no `localStorage`.
+- **Stack:** Node 22 + Express + better-sqlite3 (ESM); frontend em JS puro (`public/`), servido pelo próprio Express. Testes: `npm test` (35 passando). Rodar: `npm start` e abrir http://localhost:3000.
+- **Estado:** Fases 1, 2 e 3 prontas, exceto o gateway PIX real (hoje `MockPix` + botão "Simular pagamento (teste)" e `POST /dev/pagar`, só no modo mock) e notificação *push* de verdade (hoje existem avisos dentro do app).
+- **Última rodada (Fase 3):**
+  - **Fila de espera** (`src/fila.js`, tabela `fila_espera`): só entra quem vê a pelada cheia; ordem de chegada. Quando abre vaga (cancelamento, PIX expirado, mais vagas) o primeiro da fila vira inscrição `PENDENTE_PAGAMENTO` com PIX novo de 15 min (`inscricoes.origem='FILA'`) e recebe um aviso. A fila anda ao consultar a pelada e pelo job de 30 s (`processarFilas`). Quem chega de fora não fura a fila. Operações de vaga/PIX passam por `serializado()` (evita duas pessoas na mesma vaga durante o `await` do gateway).
+  - **Cancelar vaga** (`DELETE /peladas/:id/inscricao`, antes do prazo): pendente vira `CANCELADO`; vaga paga com valor > 0 vira `REEMBOLSAR` e o organizador é avisado; ele devolve o dinheiro por fora e marca `POST /peladas/:id/reembolsos/:userId/concluir`. Quem está em `REEMBOLSAR` não pode se inscrever de novo na mesma pelada.
+  - **Avisos no app** (`notificacoes`): fila chamada, times sorteados, reembolso pedido/concluído, avaliações desconsideradas. Menu "Avisos" com contador.
+  - **Resultado e estatísticas** (`src/estatisticas.js`): organizador registra o placar de cada time (`PUT /peladas/:id/resultado`, depois do fim da partida, pode corrigir depois). Resultado do time: V = único com mais gols, E = empatou no topo, D = demais (vale com 3+ times). Aproveitamento = (3·V + 1·E) / (3·partidas com placar). `GET /me/estatisticas` e `GET /jogadores/:id/estatisticas` (histórico dos últimos 20 jogos). Telas: "Meu histórico" no perfil e página do jogador (clicar no apelido).
+  - **Moderação de notas** (`src/avaliacao.js`): nota por pelada = média aparada (com 4+ votos descarta o maior e o menor); nota do jogador = média das últimas 10 peladas com **nota inicial neutra 3,0 de peso 1** (poucas peladas => nota conservadora; sem votos = 3,0). Votantes suspeitos (3+ votos e todos nota 1, ou desvio médio ≥ 2 estrelas do consenso do time) aparecem só para o organizador, que pode desconsiderar/restaurar os votos da pessoa (`PUT /peladas/:id/moderacao/:avaliadorId {anulada}`); a pessoa é avisada e não vota de novo naquela pelada.
+  - Migrações automáticas e idempotentes para bancos antigos (`origem`, `gols`, `anulada`, tabelas novas) — coberto por `test/migracao.test.js`.
+- **Próximo passo:** (1) gateway PIX real, ver "Decisão: InfinitePay" abaixo (aguardando confirmação do dono do projeto e a InfiniteTag); (2) PWA instalável (service worker) e QR Code do PIX; (3) notificação push de verdade; (4) rate limit, troca de e-mail, login Google/WhatsApp.
+- **Decisões de design:** valores em centavos; datas em epoch ms no banco, ISO 8601 na API; interface sempre em dd/mm/aaaa e 24h no fuso de Brasília (`public/datas.js`); nº de times = max(2, floor(jogadores/tamanho_time)); goleiros excedentes viram linha; só `CONFIRMADO` entra no sorteio; PIX pago após expirar e sem vaga => `REEMBOLSAR`; sorteio automático via `setInterval` de 30 s; frontend usa hash-routing e nunca `innerHTML`; o sorteio limpa a fila.
+- **Regras de gestão:** editar pelada só antes do sorteio (com inscritos o valor fica travado e `vagas` não cai abaixo das ocupadas; aumentar vagas chama a fila); excluir pelada com pagamentos exige `?forcar=1`; excluir conta anonimiza, sai das filas e é bloqueado com pelada aberta organizada ou vaga paga em pelada aberta.
+- **Pendências conhecidas:** o organizador é "juiz" da moderação e vê quem deu cada nota (a pessoa é avisada quando é desconsiderada); não há apelação. Reembolso é manual. Quem cancelou vaga paga não volta à mesma pelada. Fila só existe até o sorteio. Frontend sem teste automatizado no repositório (validado com simulação jsdom fora do repo). Token no `localStorage`.
+- **Git:** commits antigos usam "Pelada Dev <dev@pelada.app>"; a partir da Fase 3 os commits usam a identidade do dono do projeto (JoaoPedroS05, configurada no `.git/config` local). Não reescrever histórico já publicado.
 
 ---
 
@@ -41,7 +47,10 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 - [x] Webhook de confirmação → `CONFIRMADO` — `POST /webhooks/pix`
 - [x] Expiração do PIX pendente em 15 min liberando a vaga
 - [ ] QR Code (imagem) do PIX
-- [ ] Fila de espera com notificação ao próximo (Fase 3)
+- [x] Fila de espera: entrar/sair, promoção automática com PIX novo e aviso no app — `src/fila.js`
+- [x] Cancelar a própria vaga; reembolso pendente com conclusão pelo organizador
+- [x] Avisos dentro do app (menu "Avisos")
+- [ ] Notificação push de verdade (celular)
 
 ### 4. Módulo de Sorteio & Escalação Inteligente
 - [x] Filtro automático: apenas `CONFIRMADO`
@@ -57,7 +66,7 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 - [x] Interface de 1 a 5 estrelas (acessível, `role=radiogroup`) no detalhe da pelada
 - [x] Recálculo por média móvel das últimas 10 peladas encerradas
 - [x] Encerramento automático e manual (`POST /peladas/:id/encerrar`)
-- [ ] Moderação de notas desproporcionais (Fase 3)
+- [x] Moderação de notas: média aparada, nota inicial neutra, detecção de votantes suspeitos e anulação pelo organizador
 
 ---
 
@@ -79,9 +88,9 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 - [x] Exportação da escalação em texto para o WhatsApp.
 
 ### Fase 3 — Refinamento & Features Bônus
-- [ ] Lista de espera e substituição automática.
-- [ ] Histórico de estatísticas do jogador.
-- [ ] Moderação de notas desproporcionais/abuso de avaliações.
+- [x] Lista de espera e substituição automática.
+- [x] Histórico de estatísticas do jogador (peladas, vitórias/empates/derrotas, aproveitamento, notas) — exige o placar registrado pelo organizador.
+- [x] Moderação de notas desproporcionais/abuso de avaliações.
 
 ---
 
@@ -119,7 +128,10 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 | 3d382b5 | fix(api): token de usuário inexistente retorna 401 em vez de erro 500 |
 | 638dc32 | feat(api): avaliação pós-jogo (janela de 24h, voto só no mesmo time, média móvel das últimas 10) e duração da partida |
 | 8e30e10 | feat(web): avaliação por estrelas, duração do jogo e correção do texto 'false' na interface |
-| (este commit) | docs(plan): Fase 2 concluída e decisão sobre InfinitePay |
+| 380196b | docs(plan): Fase 2 concluída e decisão sobre InfinitePay |
+| 0784b4a | feat(api): fase 3 - fila de espera, estatísticas e moderação de notas |
+| 9c71f58 | feat(web): fase 3 - fila, avisos, placar, histórico e moderação na interface |
+| (este commit) | docs(plan): Fase 3 concluída e identidade git configurada |
 
 ## 🔌 Referência rápida da API
-`POST /auth/register` · `POST /auth/login` · `GET /me` · `POST /peladas` · `GET /peladas` · `GET /peladas/:id` (inclui inscritos e `minha_inscricao`) · `PATCH /me` · `PATCH /peladas/:id` · `DELETE /peladas/:id[?forcar=1]` · `PATCH /me/senha` · `DELETE /me` · `GET /peladas/:id/avaliacoes` · `PUT /peladas/:id/avaliacoes/:userId` (body `{nota}`) · `POST /peladas/:id/encerrar` · `POST /dev/pagar` (só modo mock) · `GET /config` · `POST /peladas/:id/inscricao` · `POST /webhooks/pix` (header `x-webhook-secret`) · `PATCH /peladas/:id/jogadores/:userId/nivel` · `POST /peladas/:id/sorteio` · `GET /peladas/:id/times`
+`POST /auth/register` · `POST /auth/login` · `GET /me` · `POST /peladas` · `GET /peladas` · `GET /peladas/:id` (inclui inscritos e `minha_inscricao`) · `PATCH /me` · `PATCH /peladas/:id` · `DELETE /peladas/:id[?forcar=1]` · `PATCH /me/senha` · `DELETE /me` · `GET /peladas/:id/avaliacoes` · `PUT /peladas/:id/avaliacoes/:userId` (body `{nota}`) · `POST /peladas/:id/encerrar` · `POST /peladas/:id/fila` · `DELETE /peladas/:id/fila` · `DELETE /peladas/:id/inscricao` · `POST /peladas/:id/reembolsos/:userId/concluir` · `PUT /peladas/:id/resultado` (body `{placares:[{time_id,gols}]}`) · `GET /me/estatisticas` · `GET /jogadores/:id/estatisticas` · `GET /peladas/:id/moderacao` · `PUT /peladas/:id/moderacao/:avaliadorId` (body `{anulada}`) · `GET /notificacoes` · `POST /notificacoes/lidas` · `POST /dev/pagar` (só modo mock) · `GET /config` · `POST /peladas/:id/inscricao` · `POST /webhooks/pix` (header `x-webhook-secret`) · `PATCH /peladas/:id/jogadores/:userId/nivel` · `POST /peladas/:id/sorteio` · `GET /peladas/:id/times`
