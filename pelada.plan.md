@@ -19,7 +19,7 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 - **Decisões de design:** valores em centavos; datas em epoch ms no banco, ISO 8601 na API; interface sempre em dd/mm/aaaa e 24h no fuso de Brasília (`public/datas.js`); nº de times = max(2, floor(jogadores/tamanho_time)); goleiros excedentes viram linha; só `CONFIRMADO` entra no sorteio; PIX pago após expirar e sem vaga => `REEMBOLSAR`; sorteio automático via `setInterval` de 30 s; frontend usa hash-routing e nunca `innerHTML`; o sorteio limpa a fila.
 - **Regras de gestão:** editar pelada só antes do sorteio (com inscritos o valor fica travado e `vagas` não cai abaixo das ocupadas; aumentar vagas chama a fila); excluir pelada com pagamentos exige `?forcar=1`; excluir conta anonimiza, sai das filas e é bloqueado com pelada aberta organizada ou vaga paga em pelada aberta.
 - **Pendências conhecidas:** o organizador é "juiz" da moderação e vê quem deu cada nota (a pessoa é avisada quando é desconsiderada); não há apelação. Reembolso é manual. Quem cancelou vaga paga não volta à mesma pelada. Fila só existe até o sorteio. Frontend sem teste automatizado no repositório (validado com simulação jsdom fora do repo). Token no `localStorage`.
-- **Git:** commits antigos usam "Pelada Dev <dev@pelada.app>"; a partir da Fase 3 os commits usam a identidade do dono do projeto (JoaoPedroS05, configurada no `.git/config` local). Não reescrever histórico já publicado.
+- **Git:** todos os commits usam a identidade do dono do projeto (JoaoPedroS05, configurada no `.git/config` local). Em 01/12/2026 o histórico foi reescrito para trocar o autor antigo "Pelada Dev"; os hashes mudaram e a branch `backup-antes-da-reescrita` guarda o histórico anterior. Depois do `git push --force-with-lease`, essa branch pode ser apagada.
 
 ---
 
@@ -113,25 +113,26 @@ Aplicativo mobile/web para automação da gestão de peladas de futebol. O siste
 ## 🧾 Log de Commits
 | Hash | Mensagem |
 |------|----------|
-| c0e9c87 | chore: scaffold do projeto (express + better-sqlite3, scripts, env) |
-| 62758e6 | feat(db,auth): schema SQLite e autenticação (scrypt + token HMAC) |
-| 0cefd4a | feat(draw): sorteio aleatório e snake draft por nível, com testes |
-| 954b43e | fix(test): glob de testes compatível com Node 22 |
-| 1ba3235 | feat(pix): contrato de gateway PIX + implementação mock |
-| 2812c67 | feat(api): peladas, inscrição com PIX + expiração, webhook, sorteio e escalação WhatsApp |
-| d5131c2 | test(api): fluxo e2e, expiração do PIX e sorteio automático |
-| 06ef16a | feat(api): listagem de peladas, detalhes com inscritos, PATCH /me e pagamento simulado em dev |
-| acd4086 | feat(web): frontend da Fase 1 (login, peladas, inscrição com PIX, sorteio e times) |
-| b15936e | feat(api): editar e excluir pelada, trocar senha e excluir conta (anonimização) |
-| 8ab5384 | feat(web): datas e horas no padrão brasileiro (dd/mm/aaaa, 24h, fuso de Brasília) |
-| 8da77b4 | feat(web): tela de perfil, datas em dd/mm/aaaa e hh:mm, editar e excluir pelada |
-| 3d382b5 | fix(api): token de usuário inexistente retorna 401 em vez de erro 500 |
-| 638dc32 | feat(api): avaliação pós-jogo (janela de 24h, voto só no mesmo time, média móvel das últimas 10) e duração da partida |
-| 8e30e10 | feat(web): avaliação por estrelas, duração do jogo e correção do texto 'false' na interface |
-| 380196b | docs(plan): Fase 2 concluída e decisão sobre InfinitePay |
-| 0784b4a | feat(api): fase 3 - fila de espera, estatísticas e moderação de notas |
-| 9c71f58 | feat(web): fase 3 - fila, avisos, placar, histórico e moderação na interface |
-| (este commit) | docs(plan): Fase 3 concluída e identidade git configurada |
+| 3f51d5b | chore: scaffold do projeto (express + better-sqlite3, scripts, env) |
+| 0836b07 | feat(db,auth): schema SQLite e autenticação (scrypt + token HMAC) |
+| ce245c0 | feat(draw): sorteio aleatório e snake draft por nível, com testes |
+| a98219a | fix(test): glob de testes compatível com Node 22 |
+| 0f17ff6 | feat(pix): contrato de gateway PIX + implementação mock |
+| 1db2551 | feat(api): peladas, inscrição com PIX + expiração, webhook, sorteio e escalação WhatsApp |
+| 2e6fe6f | test(api): fluxo e2e, expiração do PIX e sorteio automático |
+| f7384d8 | feat(api): listagem de peladas, detalhes com inscritos, PATCH /me e pagamento simulado em dev |
+| e059444 | feat(web): frontend da Fase 1 (login, peladas, inscrição com PIX, sorteio e times) |
+| 574689b | feat(api): editar e excluir pelada, trocar senha e excluir conta (anonimização) |
+| 520dcb3 | feat(web): datas e horas no padrão brasileiro (dd/mm/aaaa, 24h, fuso de Brasília) |
+| bc3598a | feat(web): tela de perfil, datas em dd/mm/aaaa e hh:mm, editar e excluir pelada |
+| e45bab8 | fix(api): token de usuário inexistente retorna 401 em vez de erro 500 |
+| 639e132 | feat(api): avaliação pós-jogo (janela de 24h, voto só no mesmo time, média móvel das últimas 10) e duração da partida |
+| 7555844 | feat(web): avaliação por estrelas, duração do jogo e correção do texto 'false' na interface |
+| 12841ea | docs(plan): Fase 2 concluída e decisão sobre InfinitePay |
+| b8b5821 | feat(api): fase 3 - fila de espera, estatísticas e moderação de notas |
+| 1bad218 | feat(web): fase 3 - fila, avisos, placar, histórico e moderação na interface |
+| 5809b1d | docs(plan): Fase 3 concluída e identidade git configurada |
+| (este commit) | docs(plan): atualizar hashes do log após reescrever o histórico com a identidade do dono |
 
 ## 🔌 Referência rápida da API
 `POST /auth/register` · `POST /auth/login` · `GET /me` · `POST /peladas` · `GET /peladas` · `GET /peladas/:id` (inclui inscritos e `minha_inscricao`) · `PATCH /me` · `PATCH /peladas/:id` · `DELETE /peladas/:id[?forcar=1]` · `PATCH /me/senha` · `DELETE /me` · `GET /peladas/:id/avaliacoes` · `PUT /peladas/:id/avaliacoes/:userId` (body `{nota}`) · `POST /peladas/:id/encerrar` · `POST /peladas/:id/fila` · `DELETE /peladas/:id/fila` · `DELETE /peladas/:id/inscricao` · `POST /peladas/:id/reembolsos/:userId/concluir` · `PUT /peladas/:id/resultado` (body `{placares:[{time_id,gols}]}`) · `GET /me/estatisticas` · `GET /jogadores/:id/estatisticas` · `GET /peladas/:id/moderacao` · `PUT /peladas/:id/moderacao/:avaliadorId` (body `{anulada}`) · `GET /notificacoes` · `POST /notificacoes/lidas` · `POST /dev/pagar` (só modo mock) · `GET /config` · `POST /peladas/:id/inscricao` · `POST /webhooks/pix` (header `x-webhook-secret`) · `PATCH /peladas/:id/jogadores/:userId/nivel` · `POST /peladas/:id/sorteio` · `GET /peladas/:id/times`
