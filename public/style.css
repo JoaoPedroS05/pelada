@@ -66,3 +66,9 @@ button.perigo{background:#fff;color:var(--vermelho);border:1.5px solid var(--ver
 button.perigo:hover{background:#f7d9d6}
 .perigo form button{background:var(--vermelho);color:#fff;border:0}
 .perigo form button:hover{background:#a82b22}
+
+.lista li{flex-wrap:wrap}
+.estrelas{display:inline-flex;gap:2px}
+button.estrela{background:none;color:#b7c4b0;padding:0 4px;font:400 30px/1 var(--corpo);min-width:40px;min-height:44px;border-radius:6px}
+button.estrela.on{color:var(--amarelo-esc)}
+button.estrela:hover{background:#eef2ea}

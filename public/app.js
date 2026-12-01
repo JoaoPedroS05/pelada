@@ -12,7 +12,10 @@ const h = (tag, attrs = {}, ...kids) => {
     else if (k === 'class') el.className = v;
     else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
   }
-  for (const kid of kids.flat()) el.append(kid?.nodeType ? kid : document.createTextNode(kid ?? ''));
+  for (const kid of kids.flat()) {
+    if (kid === false || kid == null) continue; // `cond && elemento` não pode virar o texto "false"
+    el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  }
   return el;
 };
 const dinheiro = (c) => (c === 0 ? 'Grátis' : `R$ ${(c / 100).toFixed(2).replace('.', ',')}`);
@@ -101,7 +104,7 @@ async function telaLista() {
     if (!lista.length) return main.append(h('p', { class: 'vazio' }, 'Nenhuma pelada marcada ainda. Crie a primeira em “Nova pelada”.'));
     for (const p of lista) main.append(h('a', { class: 'cartao', href: `#/pelada/${p.id}` },
       h('div', { class: 'linha1' }, h('strong', {}, p.local),
-        h('span', { class: p.status === 'ABERTA' ? 'etq' : 'etq pend' }, p.status === 'ABERTA' ? 'Aberta' : 'Times sorteados')),
+        h('span', { class: p.status === 'ABERTA' ? 'etq' : 'etq pend' }, { ABERTA: 'Aberta', SORTEADA: 'Times sorteados', ENCERRADA: 'Encerrada' }[p.status])),
       h('div', { class: 'meta' }, quando(p.data_hora)),
       h('div', { class: 'meta' }, `${dinheiro(p.valor_centavos)} · ${p.vagas_restantes} de ${p.vagas} vagas livres`)));
   } catch (e) { main.append(erro(e.message)); }
@@ -129,7 +132,9 @@ function formPelada(p, rotulo, enviar) {
     h('div', { class: 'dupla' },
       campo('Valor por jogador (R$)', 'valor', { inputmode: 'decimal', required: true, placeholder: '20,00', value: p ? valorBR(p.valor_centavos) : '' }),
       campo('Jogadores por time', 'tamanho_time', { type: 'number', min: 2, required: true, value: p?.tamanho_time ?? 5 })),
-    campo('Total de vagas', 'vagas', { type: 'number', min: 1, value: p?.vagas ?? '', placeholder: 'Padrão: dois times cheios' }),
+    h('div', { class: 'dupla' },
+      campo('Total de vagas', 'vagas', { type: 'number', min: 1, value: p?.vagas ?? '', placeholder: 'Padrão: dois times cheios' }),
+      campo('Duração do jogo (min)', 'duracao_min', { type: 'number', min: 15, max: 360, required: true, value: p?.duracao_min ?? 60 })),
     h('label', {}, 'Tipo de sorteio', h('select', { name: 'tipo_sorteio' },
       tipo('NIVEL_TECNICO', 'Equilibrado por nível'), tipo('ALEATORIO', 'Aleatório'))),
   ], rotulo, async (d) => {
@@ -139,6 +144,7 @@ function formPelada(p, rotulo, enviar) {
     await enviar({
       local: d.local, data_hora: paraISO(d.jogo_data, d.jogo_hora), limite_sorteio: paraISO(d.limite_data, d.limite_hora),
       valor_centavos: valor, tamanho_time: tamanho, vagas: d.vagas ? Number(d.vagas) : tamanho * 2, tipo_sorteio: d.tipo_sorteio,
+      duracao_min: Number(d.duracao_min),
     });
   });
 }
@@ -253,7 +259,7 @@ async function detalhe(p, recarrega) {
 
   f.append(
     h('p', { class: 'sub' }, `${quando(p.data_hora)} · ${dinheiro(p.valor_centavos)} · ${p.tipo_sorteio === 'NIVEL_TECNICO' ? 'times equilibrados por nível' : 'sorteio aleatório'}`),
-    h('p', { class: 'meta' }, `Pagamento e sorteio até ${quando(p.limite_sorteio)}. ${p.vagas_restantes} de ${p.vagas} vagas livres.`));
+    h('p', { class: 'meta' }, `Pagamento e sorteio até ${quando(p.limite_sorteio)}. Duração: ${p.duracao_min} min. ${p.vagas_restantes} de ${p.vagas} vagas livres.`));
 
   // --- Minha vaga ---
   const m = p.minha_inscricao;
@@ -309,7 +315,53 @@ async function detalhe(p, recarrega) {
         await navigator.clipboard?.writeText(texto_whatsapp); e.target.textContent = 'Texto copiado';
       } }, 'Copiar para o WhatsApp')));
   }
+  await secaoAvaliacao(p, f, acao);
   return f;
+}
+
+async function secaoAvaliacao(p, f, acao) {
+  if (p.status === 'ABERTA') return;
+  const a = await api('GET', `/peladas/${p.id}/avaliacoes`);
+  f.append(h('h2', {}, 'Avaliação pós-jogo'));
+  if (a.estado === 'AGUARDANDO')
+    f.append(h('p', { class: 'meta' }, `A avaliação abre em ${quando(a.abre_em)}, quando a partida termina, e fica aberta por 24 horas.`));
+  else if (a.estado === 'ENCERRADA') {
+    f.append(h('p', { class: 'meta' }, 'As avaliações desta pelada foram encerradas.'));
+    if (a.minha_nota?.votos) f.append(ok(`Sua nota nesta pelada: ${a.minha_nota.media.toFixed(1).replace('.', ',')} (${a.minha_nota.votos} ${a.minha_nota.votos === 1 ? 'avaliação' : 'avaliações'}).`));
+  } else if (!a.joguei)
+    f.append(h('p', { class: 'meta' }, 'Só quem jogou esta pelada pode avaliar.'));
+  else if (a.estado === 'ABERTA') {
+    f.append(h('p', { class: 'meta' }, `Dê de 1 a 5 estrelas para quem jogou no seu time, até ${quando(a.fecha_em)}. Suas notas são anônimas e você pode mudá-las até o prazo.`));
+    if (!a.companheiros.length) f.append(h('p', { class: 'vazio' }, 'Você não tem companheiros de time para avaliar.'));
+    else {
+      const aviso = h('p', { class: 'meta', role: 'status' });
+      f.append(aviso, h('ul', { class: 'lista' }, a.companheiros.map((c) => linhaAvaliacao(p, c, aviso))));
+    }
+  }
+  if (p.sou_organizador && a.estado === 'ABERTA')
+    f.append(h('div', { class: 'acoes' }, acao('Encerrar avaliações agora', async () => {
+      if (!confirm('Encerrar agora? As notas serão contabilizadas e ninguém poderá mais avaliar.')) return 'cancelado';
+      await api('POST', `/peladas/${p.id}/encerrar`, {});
+    }, 'sec')));
+}
+
+function linhaAvaliacao(p, c, aviso) {
+  let atual = c.nota_dada ?? 0;
+  const grupo = h('span', { class: 'estrelas', role: 'radiogroup', 'aria-label': `Nota para ${c.apelido}` });
+  const pinta = () => grupo.querySelectorAll('button').forEach((b, i) => {
+    b.textContent = i < atual ? '★' : '☆';
+    b.setAttribute('aria-checked', String(i + 1 === atual));
+    b.classList.toggle('on', i < atual);
+  });
+  for (let n = 1; n <= 5; n++) grupo.append(h('button', {
+    type: 'button', role: 'radio', class: 'estrela', 'aria-checked': 'false', 'aria-label': `${n} ${n === 1 ? 'estrela' : 'estrelas'}`,
+    onclick: async () => {
+      try { await api('PUT', `/peladas/${p.id}/avaliacoes/${c.user_id}`, { nota: n }); atual = n; pinta(); aviso.textContent = `Nota de ${c.apelido} salva: ${n}.`; }
+      catch (e) { aviso.textContent = e.message; }
+    },
+  }, '☆'));
+  pinta();
+  return h('li', {}, h('span', {}, c.apelido, ' ', c.posicao === 'GOLEIRO' ? h('span', { class: 'gk' }, 'goleiro') : ''), grupo);
 }
 
 function nivelEditor(p, i) {
