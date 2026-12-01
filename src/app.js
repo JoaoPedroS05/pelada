@@ -6,7 +6,13 @@ import { hashSenha, verificaSenha, criaToken, verificaToken } from './auth.js';
 import {
   HttpError, PIX_TTL_MS, expirarPendentes, vagasOcupadas, realizarSorteio, escalacao, textoWhatsApp,
 } from './services.js';
-import { fecharSeVencida, estadoJanela, fimDaPartida, JANELA_MS, avaliar, encerrarPelada, recalcularRating } from './avaliacao.js';
+import {
+  fecharSeVencida, estadoJanela, fimDaPartida, JANELA_MS, avaliar, encerrarPelada, recalcularRating,
+  notaDaPelada, votantesSuspeitos, anularVotos,
+} from './avaliacao.js';
+import { serializado, criarCobranca, promoverFila, filaDaPelada } from './fila.js';
+import { estatisticasJogador } from './estatisticas.js';
+import { notifica } from './notificacoes.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const exige = (cond, msg, status = 400, dados) => { if (!cond) throw new HttpError(status, msg, dados); };
@@ -113,6 +119,7 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     exige(!pagas, `Você tem vaga paga em ${pagas} pelada(s) aberta(s). Fale com o organizador sobre o reembolso antes de excluir a conta.`, 409);
     db.transaction(() => {
       db.prepare(`UPDATE inscricoes SET status='CANCELADO' WHERE user_id=? AND status='PENDENTE_PAGAMENTO'`).run(u.id);
+      db.prepare('DELETE FROM fila_espera WHERE user_id=?').run(u.id);
       db.prepare(`UPDATE users SET email=?, senha_hash=?, nome='Conta excluída', apelido='Ex-jogador',
         posicoes_secundarias='[]', excluido_em=? WHERE id=?`)
         .run(`removido-${u.id}@excluido.invalid`, hashSenha(randomBytes(16).toString('hex')), now(), u.id);
@@ -129,7 +136,7 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     res.status(201).json(getPelada(id));
   }));
 
-  app.patch('/peladas/:id', auth, wrap((req, res) => {
+  app.patch('/peladas/:id', auth, wrap((req, res) => serializado(async () => {
     const p = getPelada(req.params.id); soOrganizador(p, req.userId);
     exige(p.status === 'ABERTA', 'Só é possível alterar peladas abertas (antes do sorteio)', 409);
     expirarPendentes(db, p.id, now());
@@ -140,8 +147,9 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
       'O valor não pode mudar depois que há inscritos, pois eles já geraram PIX com o valor atual', 409);
     db.prepare(`UPDATE peladas SET local=?, data_hora=?, limite_sorteio=?, valor_centavos=?, tamanho_time=?, vagas=?, tipo_sorteio=?, duracao_min=? WHERE id=?`)
       .run(d.local, d.data_hora, d.limite_sorteio, d.valor_centavos, d.tamanho_time, d.vagas, d.tipo_sorteio, d.duracao_min, p.id);
+    await promoverFila(db, pix, p.id, now()); // mais vagas => chama quem está na fila
     res.json(getPelada(p.id));
-  }));
+  })));
 
   app.delete('/peladas/:id', auth, wrap((req, res) => {
     const p = getPelada(req.params.id); soOrganizador(p, req.userId);
@@ -153,6 +161,7 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
       ? db.prepare('SELECT user_id FROM inscricoes WHERE pelada_id=? AND time_id IS NOT NULL').all(p.id).map((r) => r.user_id) : [];
     db.transaction(() => {
       db.prepare('DELETE FROM avaliacoes WHERE pelada_id=?').run(p.id);
+      db.prepare('DELETE FROM fila_espera WHERE pelada_id=?').run(p.id);
       db.prepare('DELETE FROM inscricoes WHERE pelada_id=?').run(p.id);
       db.prepare('DELETE FROM times WHERE pelada_id=?').run(p.id);
       db.prepare('DELETE FROM peladas WHERE id=?').run(p.id);
@@ -170,38 +179,91 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     }));
   }));
 
-  app.get('/peladas/:id', auth, wrap((req, res) => {
+  app.get('/peladas/:id', auth, wrap(async (req, res) => {
     const p = fecharSeVencida(db, getPelada(req.params.id), now());
-    expirarPendentes(db, p.id, now());
+    await serializado(() => promoverFila(db, pix, p.id, now())); // já expira PIX pendentes e chama a fila
     const souOrg = p.organizador_id === req.userId;
     const inscritos = db.prepare(`SELECT i.user_id, i.status, i.nivel_organizador, u.apelido, u.posicao_principal posicao, u.nota_media
       FROM inscricoes i JOIN users u ON u.id=i.user_id
       WHERE i.pelada_id=? AND i.status IN ('CONFIRMADO','PENDENTE_PAGAMENTO') ORDER BY i.id`).all(p.id)
       .map(({ nivel_organizador, ...r }) => (souOrg ? { ...r, nivel_organizador } : r));
-    const minha = db.prepare('SELECT status, pix_copia_cola, pix_expira_em FROM inscricoes WHERE pelada_id=? AND user_id=?')
+    const minha = db.prepare('SELECT status, pix_copia_cola, pix_expira_em, origem FROM inscricoes WHERE pelada_id=? AND user_id=?')
       .get(p.id, req.userId) || null;
-    res.json({ ...p, vagas_restantes: p.vagas - vagasOcupadas(db, p.id), inscritos, minha_inscricao: minha, sou_organizador: souOrg });
+    const fila = filaDaPelada(db, p.id);
+    const pos = fila.findIndex((f) => f.user_id === req.userId);
+    res.json({
+      ...p, vagas_restantes: p.vagas - vagasOcupadas(db, p.id), inscritos, minha_inscricao: minha, sou_organizador: souOrg,
+      fila_tamanho: fila.length, minha_posicao_fila: pos >= 0 ? pos + 1 : null,
+      ...(souOrg && {
+        fila: fila.map((f, n) => ({ user_id: f.user_id, apelido: f.apelido, posicao: n + 1 })),
+        reembolsos: db.prepare(`SELECT i.user_id, u.apelido FROM inscricoes i JOIN users u ON u.id=i.user_id
+          WHERE i.pelada_id=? AND i.status='REEMBOLSAR' ORDER BY i.id`).all(p.id),
+      }),
+    });
   }));
 
-  app.post('/peladas/:id/inscricao', auth, wrap(async (req, res) => {
+  app.post('/peladas/:id/inscricao', auth, wrap((req, res) => serializado(async () => {
     const p = getPelada(req.params.id);
     const agora = now();
-    expirarPendentes(db, p.id, agora);
     exige(p.status === 'ABERTA' && agora < p.limite_sorteio, 'Inscrições encerradas', 409);
+    await promoverFila(db, pix, p.id, agora); // quem está na fila passa na frente
     const atual = db.prepare('SELECT * FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.userId);
     exige(!atual || atual.status !== 'CONFIRMADO', 'Você já está confirmado', 409);
+    exige(!atual || atual.status !== 'REEMBOLSAR',
+      'Seu pagamento anterior nesta pelada aguarda reembolso do organizador; não é possível se inscrever de novo', 409);
     if (atual?.status === 'PENDENTE_PAGAMENTO')
       return res.json({ status: atual.status, pix_copia_cola: atual.pix_copia_cola, expira_em: atual.pix_expira_em });
-    exige(vagasOcupadas(db, p.id) < p.vagas, 'Sem vagas disponíveis', 409);
+    exige(vagasOcupadas(db, p.id) < p.vagas, 'Sem vagas disponíveis. Entre na fila de espera.', 409, { fila_disponivel: true });
+    db.prepare('DELETE FROM fila_espera WHERE pelada_id=? AND user_id=?').run(p.id, req.userId);
+    res.status(201).json(await criarCobranca({ db, pix, pelada: p, userId: req.userId, agora }));
+  })));
 
-    const txid = randomBytes(13).toString('hex');
-    const cobranca = await pix.createCharge({ txid, valorCentavos: p.valor_centavos, descricao: `Pelada #${p.id}` });
-    const expira = agora + PIX_TTL_MS;
-    if (atual) db.prepare(`UPDATE inscricoes SET status='PENDENTE_PAGAMENTO', pix_txid=?, pix_copia_cola=?, pix_expira_em=? WHERE id=?`)
-      .run(txid, cobranca.copiaECola, expira, atual.id);
-    else db.prepare(`INSERT INTO inscricoes (pelada_id,user_id,status,pix_txid,pix_copia_cola,pix_expira_em)
-      VALUES (?,?, 'PENDENTE_PAGAMENTO',?,?,?)`).run(p.id, req.userId, txid, cobranca.copiaECola, expira);
-    res.status(201).json({ status: 'PENDENTE_PAGAMENTO', pix_copia_cola: cobranca.copiaECola, expira_em: expira });
+  // Desistir da vaga (antes do prazo). Vaga paga vira "a reembolsar" para o organizador.
+  app.delete('/peladas/:id/inscricao', auth, wrap((req, res) => serializado(async () => {
+    const p = getPelada(req.params.id);
+    const agora = now();
+    exige(p.status === 'ABERTA' && agora < p.limite_sorteio, 'Não é mais possível cancelar: o prazo da pelada já passou', 409);
+    expirarPendentes(db, p.id, agora);
+    const i = db.prepare('SELECT * FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.userId);
+    exige(i && ['PENDENTE_PAGAMENTO', 'CONFIRMADO'].includes(i.status), 'Você não tem vaga nesta pelada', 404);
+    const reembolso = i.status === 'CONFIRMADO' && p.valor_centavos > 0;
+    db.prepare('UPDATE inscricoes SET status=? WHERE id=?').run(reembolso ? 'REEMBOLSAR' : 'CANCELADO', i.id);
+    if (reembolso) {
+      const u = db.prepare('SELECT apelido FROM users WHERE id=?').get(req.userId);
+      notifica(db, p.organizador_id, p.id, `${u.apelido} cancelou a vaga paga na pelada "${p.local}". Faça o reembolso e marque como concluído na pelada.`, agora);
+    }
+    await promoverFila(db, pix, p.id, agora);
+    res.json({ ok: true, reembolso });
+  })));
+
+  // Fila de espera
+  app.post('/peladas/:id/fila', auth, wrap((req, res) => serializado(async () => {
+    const p = getPelada(req.params.id);
+    const agora = now();
+    exige(p.status === 'ABERTA' && agora < p.limite_sorteio, 'Inscrições encerradas', 409);
+    await promoverFila(db, pix, p.id, agora);
+    exige(vagasOcupadas(db, p.id) >= p.vagas, 'Ainda há vagas livres: entre direto na pelada', 409);
+    const atual = db.prepare('SELECT status FROM inscricoes WHERE pelada_id=? AND user_id=?').get(p.id, req.userId);
+    exige(!atual || !['CONFIRMADO', 'PENDENTE_PAGAMENTO', 'REEMBOLSAR'].includes(atual.status), 'Você já tem vaga nesta pelada', 409);
+    const r = db.prepare('INSERT OR IGNORE INTO fila_espera (pelada_id,user_id,criado_em) VALUES (?,?,?)').run(p.id, req.userId, agora);
+    exige(r.changes, 'Você já está na fila', 409);
+    const posicao = filaDaPelada(db, p.id).findIndex((f) => f.user_id === req.userId) + 1;
+    res.status(201).json({ posicao });
+  })));
+
+  app.delete('/peladas/:id/fila', auth, wrap((req, res) => {
+    const p = getPelada(req.params.id);
+    exige(db.prepare('DELETE FROM fila_espera WHERE pelada_id=? AND user_id=?').run(p.id, req.userId).changes, 'Você não está na fila', 404);
+    res.json({ ok: true });
+  }));
+
+  // Organizador confirma que devolveu o dinheiro
+  app.post('/peladas/:id/reembolsos/:userId/concluir', auth, wrap((req, res) => {
+    const p = getPelada(req.params.id); soOrganizador(p, req.userId);
+    const r = db.prepare(`UPDATE inscricoes SET status='CANCELADO' WHERE pelada_id=? AND user_id=? AND status='REEMBOLSAR'`).run(p.id, req.params.userId);
+    exige(r.changes, 'Nenhum reembolso pendente para esse jogador', 404);
+    notifica(db, Number(req.params.userId), p.id, `O reembolso da pelada "${p.local}" foi marcado como concluído pelo organizador.`, now());
+    res.json({ ok: true });
   }));
 
   function confirmarPagamento(txid) {
@@ -268,7 +330,10 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
       WHERE i.pelada_id=? AND i.time_id=? AND i.user_id!=? AND u.excluido_em IS NULL ORDER BY u.apelido`)
       .all(req.userId, p.id, eu.time_id, req.userId) : [];
     const minha_nota = estado === 'ENCERRADA' && joguei
-      ? db.prepare('SELECT AVG(nota) media, COUNT(*) votos FROM avaliacoes WHERE pelada_id=? AND avaliado_id=?').get(p.id, req.userId) : null;
+      ? (() => {
+        const notas = db.prepare('SELECT nota FROM avaliacoes WHERE pelada_id=? AND avaliado_id=? AND anulada=0').all(p.id, req.userId).map((r) => r.nota);
+        return { media: notas.length ? notaDaPelada(notas) : null, votos: notas.length };
+      })() : null;
     res.json({ estado, abre_em: fim, fecha_em: fim + JANELA_MS, joguei, companheiros, minha_nota });
   }));
 
@@ -283,6 +348,57 @@ export function createApp({ db, pix, secret, webhookSecret, now = () => Date.now
     exige(p.status === 'SORTEADA', 'A pelada precisa estar sorteada e ainda não encerrada', 409);
     exige(now() >= fimDaPartida(p), 'A partida ainda não terminou', 409);
     encerrarPelada(db, p.id);
+    res.json({ ok: true });
+  }));
+
+  // ---- Fase 3: resultado, estatísticas, moderação e avisos ----
+  app.put('/peladas/:id/resultado', auth, wrap((req, res) => {
+    const p = peladaAtual(req.params.id); soOrganizador(p, req.userId);
+    exige(['SORTEADA', 'ENCERRADA'].includes(p.status), 'O resultado só pode ser registrado depois do sorteio', 409);
+    exige(now() >= fimDaPartida(p), 'A partida ainda não terminou', 409);
+    const ids = new Set(db.prepare('SELECT id FROM times WHERE pelada_id=?').all(p.id).map((t) => t.id));
+    const pl = req.body?.placares;
+    exige(Array.isArray(pl) && pl.length === ids.size, 'Informe o placar de todos os times');
+    const vistos = new Set();
+    for (const x of pl) {
+      exige(ids.has(x.time_id) && !vistos.has(x.time_id), 'Time inválido ou repetido no placar');
+      exige(Number.isInteger(x.gols) && x.gols >= 0 && x.gols <= 99, 'Os gols devem ser um número inteiro de 0 a 99');
+      vistos.add(x.time_id);
+    }
+    db.transaction(() => pl.forEach((x) => db.prepare('UPDATE times SET gols=? WHERE id=?').run(x.gols, x.time_id)))();
+    res.json({ ok: true });
+  }));
+
+  app.get('/me/estatisticas', auth, wrap((req, res) => res.json(estatisticasJogador(db, req.userId))));
+
+  app.get('/jogadores/:id/estatisticas', auth, wrap((req, res) => {
+    const u = db.prepare('SELECT id, apelido, posicao_principal posicao, excluido_em FROM users WHERE id=?').get(req.params.id);
+    exige(u && !u.excluido_em, 'Jogador não encontrado', 404);
+    res.json({ jogador: { id: u.id, apelido: u.apelido, posicao: u.posicao }, ...estatisticasJogador(db, u.id) });
+  }));
+
+  app.get('/peladas/:id/moderacao', auth, wrap((req, res) => {
+    const p = peladaAtual(req.params.id); soOrganizador(p, req.userId);
+    exige(['SORTEADA', 'ENCERRADA'].includes(p.status), 'Ainda não há avaliações nesta pelada', 409);
+    res.json({ suspeitos: votantesSuspeitos(db, p.id) });
+  }));
+
+  app.put('/peladas/:id/moderacao/:avaliadorId', auth, wrap((req, res) => {
+    const p = peladaAtual(req.params.id); soOrganizador(p, req.userId);
+    exige(typeof req.body?.anulada === 'boolean', 'Informe anulada: true ou false');
+    anularVotos(db, p, Number(req.params.avaliadorId), req.body.anulada);
+    if (req.body.anulada)
+      notifica(db, Number(req.params.avaliadorId), p.id, `O organizador desconsiderou suas avaliações na pelada "${p.local}".`, now());
+    res.json({ ok: true });
+  }));
+
+  app.get('/notificacoes', auth, wrap((req, res) => {
+    const itens = db.prepare('SELECT id, pelada_id, mensagem, criada_em, lida FROM notificacoes WHERE user_id=? ORDER BY id DESC LIMIT 30').all(req.userId);
+    res.json({ nao_lidas: db.prepare('SELECT COUNT(*) c FROM notificacoes WHERE user_id=? AND lida=0').get(req.userId).c, itens });
+  }));
+
+  app.post('/notificacoes/lidas', auth, wrap((req, res) => {
+    db.prepare('UPDATE notificacoes SET lida=1 WHERE user_id=?').run(req.userId);
     res.json({ ok: true });
   }));
 

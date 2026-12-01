@@ -1,4 +1,5 @@
 import { sortear } from './draw.js';
+import { notifica } from './notificacoes.js';
 
 export const PIX_TTL_MS = 15 * 60 * 1000;
 
@@ -41,6 +42,9 @@ export function realizarSorteio(db, peladaId, agora) {
         db.prepare('UPDATE inscricoes SET time_id=? WHERE pelada_id=? AND user_id=?').run(lastInsertRowid, p.id, j.id);
     });
     db.prepare(`UPDATE peladas SET status='SORTEADA' WHERE id=?`).run(p.id);
+    db.prepare('DELETE FROM fila_espera WHERE pelada_id=?').run(p.id);
+    for (const t of times) for (const j of t.jogadores)
+      notifica(db, j.id, p.id, `Os times da pelada "${p.local}" foram sorteados! Abra a pelada para ver em qual time você ficou.`, agora);
   })();
   return escalacao(db, p.id);
 }

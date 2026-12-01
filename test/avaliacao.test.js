@@ -62,7 +62,8 @@ test('janela, elegibilidade (mesmo time), notas e encerramento com recálculo', 
   assert.equal((await nota(call, p, a, b, 2)).status, 409);
 
   const me = async (j) => (await call('GET', '/me', null, j.token)).body;
-  assert.deepEqual([(await me(b)).nota_media, (await me(a)).nota_media, (await me(d)).nota_media, (await me(c)).nota_media], [5, 1, 4, 2]);
+  // 1 pelada avaliada + nota inicial neutra (3.0, peso 1): (voto + 3) / 2
+  assert.deepEqual([(await me(b)).nota_media, (await me(a)).nota_media, (await me(d)).nota_media, (await me(c)).nota_media], [4, 2, 3.5, 2.5]);
   assert.equal((await me(b)).partidas, 1);
   const enc = (await call('GET', `/peladas/${p.id}/avaliacoes`, null, b.token)).body;
   assert.deepEqual(enc.minha_nota, { media: 5, votos: 1 });
@@ -84,7 +85,7 @@ test('passadas 24h a pelada encerra sozinha e ninguém mais avalia', async () =>
   assert.equal((await call('GET', `/peladas/${p.id}`, null, a.token)).body.status, 'ENCERRADA');
   assert.equal((await nota(call, p, a, b, 5)).status, 409);
   const eu = (await call('GET', '/me', null, b.token)).body;
-  assert.deepEqual([eu.nota_media, eu.partidas], [4, 1]);
+  assert.deepEqual([eu.nota_media, eu.partidas], [3.5, 1]);
   fim();
 });
 
@@ -98,5 +99,7 @@ test('média móvel usa só as últimas 10 peladas encerradas', () => {
     db.prepare('INSERT INTO avaliacoes (pelada_id,avaliador_id,avaliado_id,nota,criado_em) VALUES (?,?,?,?,0)').run(pid, votante, alvo, i < 2 ? 1 : 5);
   }
   recalcularRating(db, alvo);
-  assert.equal(db.prepare('SELECT nota_media FROM users WHERE id=?').get(alvo).nota_media, 5); // as 2 mais antigas (nota 1) ficaram de fora
+  // as 2 mais antigas (nota 1) ficam de fora: 10 peladas nota 5 + peso inicial 1 de nota 3 => 53/11
+  const nota = db.prepare('SELECT nota_media FROM users WHERE id=?').get(alvo).nota_media;
+  assert.ok(Math.abs(nota - 53 / 11) < 1e-9, String(nota));
 });

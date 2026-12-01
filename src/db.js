@@ -58,7 +58,29 @@ export function openDb(file = ':memory:') {
       UNIQUE (pelada_id, avaliador_id, avaliado_id),
       CHECK (avaliador_id != avaliado_id)
     );
+    CREATE TABLE IF NOT EXISTS fila_espera (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pelada_id INTEGER NOT NULL REFERENCES peladas(id),
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      criado_em INTEGER NOT NULL,
+      UNIQUE (pelada_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS notificacoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      pelada_id INTEGER,
+      mensagem TEXT NOT NULL,
+      criada_em INTEGER NOT NULL,
+      lida INTEGER NOT NULL DEFAULT 0
+    );
   `);
+  const adiciona = (tabela, coluna, ddl) => {
+    if (!db.prepare(`PRAGMA table_info(${tabela})`).all().some((c) => c.name === coluna))
+      db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${coluna} ${ddl}`);
+  };
+  adiciona('inscricoes', 'origem', "TEXT NOT NULL DEFAULT 'DIRETA'");
+  adiciona('times', 'gols', 'INTEGER');
+  adiciona('avaliacoes', 'anulada', 'INTEGER NOT NULL DEFAULT 0');
   const colsP = db.prepare('PRAGMA table_info(peladas)').all().map((c) => c.name);
   if (!colsP.includes('duracao_min')) db.exec('ALTER TABLE peladas ADD COLUMN duracao_min INTEGER NOT NULL DEFAULT 60');
   const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
