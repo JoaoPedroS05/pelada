@@ -72,3 +72,20 @@ button.perigo:hover{background:#f7d9d6}
 button.estrela{background:none;color:#b7c4b0;padding:0 4px;font:400 30px/1 var(--corpo);min-width:40px;min-height:44px;border-radius:6px}
 button.estrela.on{color:var(--amarelo-esc)}
 button.estrela:hover{background:#eef2ea}
+
+nav.menu a{position:relative}
+.badge{display:inline-block;min-width:20px;margin-left:6px;padding:0 6px;border-radius:999px;background:var(--amarelo);color:var(--tinta);font:700 13px/20px var(--corpo);text-align:center}
+.badge[hidden]{display:none}
+h3{font:700 20px/1.1 var(--titulo);margin:18px 0 8px}
+ol.lista-ord{margin:0;padding-left:24px}
+.lista a{color:var(--grama);font-weight:600}
+.lista li.susp{align-items:flex-start}
+.lista li.susp p{margin:2px 0 0}
+.lista.avisos li{display:grid;gap:2px}
+.lista.avisos li.nova{border-left:4px solid var(--amarelo);background:#fffbea}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0 0 10px}
+.stat{background:#fff;border:1px solid var(--linha);border-radius:10px;padding:10px 12px;display:grid;gap:2px}
+.stat strong{font:700 30px/1 var(--titulo)}
+.stat span{color:var(--suave);font-size:14px}
+.time header .gols{font:700 34px/1 var(--titulo)}
+.time li a{color:#fff;text-decoration:underline;text-underline-offset:3px}

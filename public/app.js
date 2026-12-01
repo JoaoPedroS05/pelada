@@ -40,6 +40,15 @@ function sair() {
   localStorage.removeItem('token'); state.me = null; location.hash = '#/entrar'; route();
 }
 
+function linkAvisos(atual) {
+  const badge = h('span', { class: 'badge', hidden: true });
+  const a = h('a', { href: '#/avisos', 'aria-current': atual.startsWith('#/avisos') ? 'page' : null }, 'Avisos', badge);
+  if (!atual.startsWith('#/avisos')) api('GET', '/notificacoes').then(({ nao_lidas: n }) => {
+    badge.hidden = !n; badge.textContent = n; a.setAttribute('aria-label', n ? `Avisos, ${n} ${n === 1 ? 'novo' : 'novos'}` : 'Avisos');
+  }).catch(() => {});
+  return a;
+}
+
 function mostra(titulo, ...conteudo) {
   clearInterval(state.timer);
   document.title = `${titulo} · Pelada`;
@@ -48,7 +57,7 @@ function mostra(titulo, ...conteudo) {
   const topo = h('div', { class: 'topo' }, h('div', { class: 'topo-in' },
     h('a', { class: 'marca', href: '#/peladas' }, 'Pelada'),
     state.me && h('nav', { class: 'menu', 'aria-label': 'Principal' },
-      link('#/peladas', 'Peladas'), link('#/nova', 'Nova pelada'), link('#/perfil', 'Meu perfil'),
+      link('#/peladas', 'Peladas'), link('#/nova', 'Nova pelada'), link('#/perfil', 'Meu perfil'), linkAvisos(atual),
       h('button', { type: 'button', onclick: sair }, 'Sair'))));
   const main = h('main', { tabindex: '-1' }, h('h1', {}, titulo), ...conteudo);
   app.replaceChildren(topo, main);
@@ -200,7 +209,6 @@ function telaPerfil() {
     h('fieldset', { class: 'grupo' }, h('legend', {}, 'Outras posições que você joga'),
       SECUNDARIAS.map(([v, t]) => h('label', { class: 'chk' },
         h('input', { type: 'checkbox', name: 'sec', value: v, checked: me.posicoes_secundarias.includes(v) }), t))),
-    h('p', { class: 'meta' }, `Nota média: ${me.nota_media.toFixed(1)} · Partidas: ${me.partidas}`),
   ], 'Salvar dados', async (d, fd) => {
     state.me = await api('PATCH', '/me', {
       nome: d.nome, apelido: d.apelido, posicao_principal: d.posicao_principal, posicoes_secundarias: fd.getAll('sec'),
@@ -208,6 +216,9 @@ function telaPerfil() {
     msg.replaceChildren(ok('Dados salvos.'));
     window.scrollTo({ top: 0 });
   }));
+
+  const hist = h('div'); main.append(h('h2', {}, 'Meu histórico'), hist);
+  api('GET', '/me/estatisticas').then((e) => estatisticas(hist, e)).catch((e) => hist.append(erro(e.message)));
 
   main.append(h('h2', {}, 'Trocar senha'), formulario([
     campo('Senha atual', 'senha_atual', { type: 'password', required: true, autocomplete: 'current-password' }),
@@ -264,29 +275,42 @@ async function detalhe(p, recarrega) {
   // --- Minha vaga ---
   const m = p.minha_inscricao;
   f.append(h('h2', {}, 'Sua vaga'));
-  if (m?.status === 'CONFIRMADO') f.append(ok('Pagamento confirmado. Você está na pelada!'));
-  else if (m?.status === 'REEMBOLSAR') f.append(erro('Seu pagamento chegou depois do prazo e não havia vaga. O organizador fará o reembolso.'));
+  const aberta = p.status === 'ABERTA' && Date.now() < p.limite_sorteio;
+  const cancelar = () => acao('Cancelar minha vaga', async () => {
+    const pago = m.status === 'CONFIRMADO' && p.valor_centavos > 0;
+    if (!confirm(pago ? 'Sua vaga já foi paga. Se cancelar, o organizador precisa devolver o valor e você não poderá voltar a esta pelada. Cancelar mesmo assim?' : 'Cancelar sua vaga?')) return 'cancelado';
+    await api('DELETE', `/peladas/${p.id}/inscricao`);
+  }, 'perigo');
+  if (m?.status === 'CONFIRMADO') f.append(ok('Pagamento confirmado. Você está na pelada!'), aberta && h('div', { class: 'acoes' }, cancelar()));
+  else if (m?.status === 'REEMBOLSAR') f.append(erro('Seu pagamento será reembolsado pelo organizador (cancelamento ou pagamento fora do prazo). Você não pode se inscrever de novo nesta pelada.'));
   else if (m?.status === 'PENDENTE_PAGAMENTO') {
     const codigo = h('textarea', { readonly: true, rows: 3, 'aria-label': 'Código PIX copia e cola' }, m.pix_copia_cola);
+    if (m.origem === 'FILA') f.append(ok('Abriu uma vaga e você foi chamado da fila de espera!'));
     f.append(h('div', { class: 'pix' },
       h('span', { class: 'valor' }, dinheiro(p.valor_centavos)),
       h('p', {}, `Pague com PIX até ${hora(m.pix_expira_em)} para garantir a vaga. Depois disso ela volta para a lista.`),
       codigo,
       h('div', { class: 'acoes' },
         h('button', { type: 'button', onclick: async (e) => { await navigator.clipboard?.writeText(m.pix_copia_cola); e.target.textContent = 'Código copiado'; } }, 'Copiar código'),
-        state.dev && acao('Simular pagamento (teste)', () => api('POST', '/dev/pagar', { pelada_id: p.id }), 'sec'))));
+        state.dev && acao('Simular pagamento (teste)', () => api('POST', '/dev/pagar', { pelada_id: p.id }), 'sec'),
+        aberta && cancelar())));
   } else if (p.status === 'ABERTA' && Date.now() < p.limite_sorteio) {
     if (m?.status === 'EXPIRADO') f.append(erro('Seu PIX anterior expirou. Gere um novo para tentar de novo.'));
-    f.append(p.vagas_restantes > 0
-      ? acao(`Entrar e pagar ${dinheiro(p.valor_centavos)}`, () => api('POST', `/peladas/${p.id}/inscricao`, {}))
-      : h('p', { class: 'vazio' }, 'Todas as vagas estão ocupadas no momento. Volte mais tarde: vagas de PIX não pago voltam para a lista.'));
+    if (p.minha_posicao_fila) f.append(
+      h('p', {}, `Você está na fila de espera, na posição ${p.minha_posicao_fila} de ${p.fila_tamanho}. Se abrir uma vaga, você é chamado automaticamente e tem 15 minutos para pagar o PIX.`),
+      h('div', { class: 'acoes' }, acao('Sair da fila', () => api('DELETE', `/peladas/${p.id}/fila`), 'sec')));
+    else if (p.vagas_restantes > 0)
+      f.append(acao(`Entrar e pagar ${dinheiro(p.valor_centavos)}`, () => api('POST', `/peladas/${p.id}/inscricao`, {})));
+    else f.append(
+      h('p', {}, `Todas as vagas estão ocupadas${p.fila_tamanho ? `, e ${p.fila_tamanho} ${p.fila_tamanho === 1 ? 'pessoa espera' : 'pessoas esperam'} na fila` : ''}. Quando alguém desistir ou não pagar o PIX, a vaga vai para o primeiro da fila.`),
+      h('div', { class: 'acoes' }, acao('Entrar na fila de espera', () => api('POST', `/peladas/${p.id}/fila`, {}))));
   } else f.append(h('p', { class: 'meta' }, 'As inscrições desta pelada estão encerradas.'));
 
   // --- Inscritos ---
   f.append(h('h2', {}, `Inscritos (${p.inscritos.length})`));
   if (!p.inscritos.length) f.append(h('p', { class: 'vazio' }, 'Ninguém entrou ainda.'));
   else f.append(h('ul', { class: 'lista' }, p.inscritos.map((i) => h('li', {},
-    h('span', {}, i.apelido, ' ', i.posicao === 'GOLEIRO' ? h('span', { class: 'gk' }, 'goleiro') : ''),
+    h('span', {}, h('a', { href: `#/jogador/${i.user_id}` }, i.apelido), ' ', i.posicao === 'GOLEIRO' ? h('span', { class: 'gk' }, 'goleiro') : ''),
     h('span', { class: i.status === 'CONFIRMADO' ? 'etq' : 'etq pend' }, i.status === 'CONFIRMADO' ? 'Pago' : 'Aguardando PIX'),
     p.sou_organizador && p.status === 'ABERTA' && p.tipo_sorteio === 'NIVEL_TECNICO' && nivelEditor(p, i)))));
 
@@ -301,6 +325,12 @@ async function detalhe(p, recarrega) {
           if (!confirm('Sortear agora? Pagamentos pendentes serão cancelados.')) return 'cancelado';
           await api('POST', `/peladas/${p.id}/sorteio`, {});
         })));
+    if (p.fila?.length) f.append(h('h3', {}, `Fila de espera (${p.fila.length})`),
+      h('ol', { class: 'lista-ord' }, p.fila.map((x) => h('li', {}, x.apelido))));
+    if (p.reembolsos?.length) f.append(h('h3', {}, 'Reembolsos pendentes'),
+      h('p', { class: 'meta' }, 'Devolva o valor pelo seu app de pagamento e depois marque como concluído. A pessoa é avisada.'),
+      h('ul', { class: 'lista' }, p.reembolsos.map((r) => h('li', {}, h('span', {}, r.apelido),
+        acao('Marcar como reembolsado', () => api('POST', `/peladas/${p.id}/reembolsos/${r.user_id}/concluir`, {}), 'sec')))));
     f.append(h('div', { class: 'acoes' }, acao('Excluir pelada', () => excluirPelada(p), 'perigo')));
   }
 
@@ -309,11 +339,21 @@ async function detalhe(p, recarrega) {
     const { times, texto_whatsapp } = await api('GET', `/peladas/${p.id}/times`);
     f.append(h('h2', {}, 'Times'),
       h('div', { class: 'times' }, times.map((t) => h('section', { class: 'time', 'aria-label': t.nome },
-        h('header', {}, h('strong', {}, t.nome), h('span', {}, `nível ${t.media.toFixed(1)}`)),
-        h('ul', {}, t.jogadores.map((j) => h('li', {}, j.apelido, j.posicao === 'GOLEIRO' ? h('span', { class: 'gk' }, 'goleiro') : '')))))),
+        h('header', {}, h('strong', {}, t.nome), t.gols != null ? h('span', { class: 'gols', 'aria-label': `${t.gols} gols` }, String(t.gols)) : h('span', {}, `nível ${t.media.toFixed(1).replace('.', ',')}`)),
+        h('ul', {}, t.jogadores.map((j) => h('li', {}, h('a', { href: `#/jogador/${j.id}` }, j.apelido), j.posicao === 'GOLEIRO' ? h('span', { class: 'gk' }, 'goleiro') : '')))))),
       h('div', { class: 'acoes' }, h('button', { type: 'button', onclick: async (e) => {
         await navigator.clipboard?.writeText(texto_whatsapp); e.target.textContent = 'Texto copiado';
       } }, 'Copiar para o WhatsApp')));
+  }
+  if (p.status !== 'ABERTA' && p.sou_organizador && Date.now() >= p.data_hora + p.duracao_min * 60_000) {
+    const { times } = await api('GET', `/peladas/${p.id}/times`);
+    const aviso = h('div', { role: 'status' });
+    f.append(h('h2', {}, 'Resultado do jogo'), h('p', { class: 'meta' }, 'O placar alimenta o histórico de vitórias dos jogadores. Você pode corrigir depois.'), aviso,
+      formulario(times.map((t) => campo(`Gols do ${t.nome}`, `gols_${t.id}`, { type: 'number', min: 0, max: 99, required: true, value: t.gols ?? '', inputmode: 'numeric' })),
+        'Salvar placar', async (d) => {
+          await api('PUT', `/peladas/${p.id}/resultado`, { placares: times.map((t) => ({ time_id: t.id, gols: Number(d[`gols_${t.id}`]) })) });
+          aviso.replaceChildren(ok('Placar salvo.'));
+        }));
   }
   await secaoAvaliacao(p, f, acao);
   return f;
@@ -338,6 +378,7 @@ async function secaoAvaliacao(p, f, acao) {
       f.append(aviso, h('ul', { class: 'lista' }, a.companheiros.map((c) => linhaAvaliacao(p, c, aviso))));
     }
   }
+  if (p.sou_organizador && a.estado !== 'AGUARDANDO') await secaoModeracao(p, f, acao);
   if (p.sou_organizador && a.estado === 'ABERTA')
     f.append(h('div', { class: 'acoes' }, acao('Encerrar avaliações agora', async () => {
       if (!confirm('Encerrar agora? As notas serão contabilizadas e ninguém poderá mais avaliar.')) return 'cancelado';
@@ -375,12 +416,79 @@ function nivelEditor(p, i) {
   return h('span', { style: 'display:flex;gap:6px' }, campoNivel, b);
 }
 
+
+const MOTIVOS = {
+  TODAS_NOTA_MINIMA: 'Deu nota 1 para todos os companheiros.',
+  FORA_DO_CONSENSO: 'Notas muito diferentes das dos outros colegas de time.',
+};
+
+async function secaoModeracao(p, f, acao) {
+  const { suspeitos } = await api('GET', `/peladas/${p.id}/moderacao`);
+  if (!suspeitos.length) return;
+  f.append(h('h2', {}, 'Avaliações suspeitas'),
+    h('p', { class: 'meta' }, 'Só você vê quem deu cada nota. Ao desconsiderar, essas notas saem do cálculo do nível de todos, a pessoa é avisada e não pode votar de novo nesta pelada. Você pode restaurar depois.'),
+    h('ul', { class: 'lista' }, suspeitos.map((s) => h('li', { class: 'susp' },
+      h('div', {}, h('strong', {}, s.apelido), ' ', s.anulada ? h('span', { class: 'etq erro' }, 'Desconsiderada') : '',
+        ...s.motivos.map((m) => h('p', { class: 'meta' }, MOTIVOS[m] ?? m)),
+        h('p', { class: 'meta' }, 'Notas: ' + s.votos.map((v) => `${v.nota} para ${v.apelido}`).join(', '))),
+      acao(s.anulada ? 'Restaurar avaliações' : 'Desconsiderar avaliações', async () => {
+        if (!s.anulada && !confirm(`Desconsiderar todas as avaliações de ${s.apelido} nesta pelada?`)) return 'cancelado';
+        await api('PUT', `/peladas/${p.id}/moderacao/${s.avaliador_id}`, { anulada: !s.anulada });
+      }, s.anulada ? 'sec' : 'perigo')))));
+}
+
+// ---------- Estatísticas, histórico e avisos ----------
+const RESULTADO = { V: ['Vitória', 'etq'], E: ['Empate', 'etq pend'], D: ['Derrota', 'etq erro'] };
+const nota1 = (n) => n.toFixed(1).replace('.', ',');
+
+function estatisticas(el, e) {
+  const bloco = (rotulo, valor) => h('div', { class: 'stat' }, h('strong', {}, valor), h('span', {}, rotulo));
+  el.replaceChildren(
+    h('div', { class: 'stats' },
+      bloco('Peladas', String(e.partidas)), bloco('Vitórias', String(e.vitorias)), bloco('Empates', String(e.empates)),
+      bloco('Derrotas', String(e.derrotas)), bloco('Aproveitamento', e.aproveitamento == null ? '–' : `${e.aproveitamento}%`),
+      bloco('Nota', nota1(e.nota_media))),
+    h('p', { class: 'meta' }, e.com_resultado < e.partidas
+      ? `O aproveitamento conta só as ${e.com_resultado} ${e.com_resultado === 1 ? 'pelada com placar registrado' : 'peladas com placar registrado'} (vitória 3 pontos, empate 1). A nota usa as últimas 10 peladas e começa em 3,0.`
+      : 'Vitória vale 3 pontos e empate 1. A nota usa as últimas 10 peladas e começa em 3,0.'),
+    e.historico.length
+      ? h('ul', { class: 'lista' }, e.historico.map((x) => h('li', {},
+        h('span', {}, h('a', { href: `#/pelada/${x.pelada_id}` }, x.local), h('span', { class: 'meta' }, ` · ${dataBR(x.data_hora)} · ${x.time}${x.gols_time != null ? ` · ${x.gols_time} gols` : ''}`)),
+        h('span', {}, x.resultado ? h('span', { class: RESULTADO[x.resultado][1] }, RESULTADO[x.resultado][0]) : '', ' ',
+          x.nota != null ? h('span', { class: 'meta' }, `nota ${nota1(x.nota)}`) : ''))))
+      : h('p', { class: 'vazio' }, 'Ainda não há peladas encerradas no histórico.'));
+}
+
+async function telaJogador(id) {
+  const main = mostra('Jogador');
+  try {
+    const e = await api('GET', `/jogadores/${id}/estatisticas`);
+    main.querySelector('h1').textContent = e.jogador.apelido;
+    const box = h('div'); main.append(h('p', { class: 'sub' }, e.jogador.posicao === 'GOLEIRO' ? 'Goleiro' : 'Linha'), box);
+    estatisticas(box, e);
+  } catch (err) { main.append(erro(err.message)); }
+}
+
+async function telaAvisos() {
+  const main = mostra('Avisos');
+  try {
+    const { itens } = await api('GET', '/notificacoes');
+    if (!itens.length) main.append(h('p', { class: 'vazio' }, 'Nenhum aviso por enquanto. Você será avisado quando abrir uma vaga na fila, quando os times forem sorteados e sobre reembolsos.'));
+    else main.append(h('ul', { class: 'lista avisos' }, itens.map((n) => h('li', { class: n.lida ? '' : 'nova' },
+      h('span', {}, n.pelada_id ? h('a', { href: `#/pelada/${n.pelada_id}` }, n.mensagem) : n.mensagem),
+      h('span', { class: 'meta' }, quando(n.criada_em))))));
+    if (itens.some((n) => !n.lida)) await api('POST', '/notificacoes/lidas', {});
+  } catch (e) { main.append(erro(e.message)); }
+}
+
 // ---------- Roteamento ----------
 function route() {
   const [, rota, arg, sub] = location.hash.split('/');
   if (!state.me) return rota === 'cadastro' ? telaEntrar(true) : telaEntrar(false);
   if (rota === 'nova') return telaNova();
   if (rota === 'perfil') return telaPerfil();
+  if (rota === 'avisos') return telaAvisos();
+  if (rota === 'jogador' && arg) return telaJogador(arg);
   if (rota === 'pelada' && arg && sub === 'editar') return telaEditar(arg);
   if (rota === 'pelada' && arg) return telaPelada(arg);
   if (rota === 'entrar' || rota === 'cadastro' || !rota) { location.hash = '#/peladas'; return; }
