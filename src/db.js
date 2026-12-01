@@ -26,6 +26,7 @@ export function openDb(file = ':memory:') {
       valor_centavos INTEGER NOT NULL,
       tamanho_time INTEGER NOT NULL,
       vagas INTEGER NOT NULL,
+      duracao_min INTEGER NOT NULL DEFAULT 60,
       tipo_sorteio TEXT NOT NULL CHECK (tipo_sorteio IN ('ALEATORIO','NIVEL_TECNICO')),
       status TEXT NOT NULL DEFAULT 'ABERTA' CHECK (status IN ('ABERTA','SORTEADA','ENCERRADA'))
     );
@@ -47,7 +48,19 @@ export function openDb(file = ':memory:') {
       pix_expira_em INTEGER,
       UNIQUE (pelada_id, user_id)
     );
+    CREATE TABLE IF NOT EXISTS avaliacoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pelada_id INTEGER NOT NULL REFERENCES peladas(id),
+      avaliador_id INTEGER NOT NULL REFERENCES users(id),
+      avaliado_id INTEGER NOT NULL REFERENCES users(id),
+      nota INTEGER NOT NULL CHECK (nota BETWEEN 1 AND 5),
+      criado_em INTEGER NOT NULL,
+      UNIQUE (pelada_id, avaliador_id, avaliado_id),
+      CHECK (avaliador_id != avaliado_id)
+    );
   `);
+  const colsP = db.prepare('PRAGMA table_info(peladas)').all().map((c) => c.name);
+  if (!colsP.includes('duracao_min')) db.exec('ALTER TABLE peladas ADD COLUMN duracao_min INTEGER NOT NULL DEFAULT 60');
   const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   if (!cols.includes('excluido_em')) db.exec('ALTER TABLE users ADD COLUMN excluido_em INTEGER');
   return db;

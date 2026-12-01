@@ -16,7 +16,7 @@ export async function setup(opts = {}) {
     });
     return { status: r.status, body: await r.json() };
   };
-  return { db, call, base, agora: () => t, fim: () => { srv.closeAllConnections(); srv.close(); } };
+  return { db, call, base, agora: () => t, avanca: (ms) => (t += ms), fim: () => { srv.closeAllConnections(); srv.close(); } };
 }
 export async function cadastra(call, n, gk = false) {
   const r = await call('POST', '/auth/register', {
