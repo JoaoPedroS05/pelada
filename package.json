@@ -1,6 +1,28 @@
 {
   "name": "pelada-app",
   "version": "0.1.0",
+  "description": "App web para organizar peladas de futebol: inscrição e pagamento por PIX, sorteio automático de times, fila de espera e avaliação pós-jogo.",
+  "keywords": [
+    "pelada",
+    "futebol",
+    "pix",
+    "sorteio-de-times",
+    "express",
+    "sqlite"
+  ],
+  "homepage": "https://github.com/JoaoPedroS05/pelada#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JoaoPedroS05/pelada.git"
+  },
+  "bugs": {
+    "url": "https://github.com/JoaoPedroS05/pelada/issues"
+  },
+  "license": "MIT",
+  "author": "JoaoPedroS05",
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "private": true,
   "scripts": {
